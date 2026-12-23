@@ -183,6 +183,7 @@ class Dashboard:
         self.tip_note = tk.StringVar(
             value="Choose a game, or enter its name under Tips."
         )
+        self.last_drawn = None
         self.fps = tk.StringVar(value="60")
         self.observe_goal = tk.StringVar()
         self.state = tk.StringVar(value="Ready")
@@ -708,7 +709,7 @@ class Dashboard:
             helptext(
                 "Choose your screen in OBS, then switch to the game. Qwen describes changes between recent frames. This mode sends no controls."
             )
-            label(p, "Capture rate  ·  fps", 10, TEXT, True).pack(fill="x", pady=(8, 0))
+            label(p, "Play and OBS capture target  ·  fps", 10, TEXT, True).pack(fill="x", pady=(8, 0))
             self.control += segmented(p, ["15", "30", "60"], self.fps)
             field("What to look for  ·  optional", self.observe_goal)
             command("Share Wayland window", "portal", True)
@@ -942,6 +943,7 @@ class Dashboard:
                                 game.prompt_goal = (public + " · " if public else "") + args[3]
                                 game.guide_notes = lesson
                                 game.record,game.practice,game.reflex=record,practice,reflex
+                            game.capture_fps=fps
                             game.demo_controller=demo
                             if demo and background:
                                 game.demo_pipe=self.demo.stdin
@@ -1018,14 +1020,22 @@ class Dashboard:
             self.stop.set()
 
     def draw(self, item, live=False):
-        with Image.open(io.BytesIO(item.jpg)) as im:
-            im.thumbnail(
-                (max(80, self.view.winfo_width()), max(50, self.view.winfo_height()))
-            )
-            self.view.image = ImageTk.PhotoImage(im)
-        self.view.configure(image=self.view.image, text="")
+        cached,rgb=self.timeline.live_rgb
+        if live and cached is item and rgb is not None:
+            im=Image.fromarray(rgb)
+        else:
+            im=Image.open(io.BytesIO(item.jpg))
+        with im:
+            im.thumbnail((max(80,self.view.winfo_width()),max(50,self.view.winfo_height())),
+                         Image.Resampling.BILINEAR)
+            photo=getattr(self.view,"image",None)
+            if live and photo and (photo.width(),photo.height())==im.size:
+                photo.paste(im)
+            else:
+                self.view.image=ImageTk.PhotoImage(im)
+                self.view.configure(image=self.view.image,text="")
         self.metric.configure(
-            text=f"Frame {item.index:,}   ·   {self.timeline.fps:.1f} fps"
+            text=f"Frame {item.index:,}   ·   {self.timeline.fps:.1f} capture fps"
         )
         if self.page.get() == "Teach":
             self.keyboard(item.keys)
@@ -1066,8 +1076,9 @@ class Dashboard:
             if self.page.get() == "Play":
                 self.update_clock()
             item = self.timeline.latest()
-            if item:
+            if item and item is not self.last_drawn:
                 self.draw(item, True)
+                self.last_drawn=item
             if not self.worker.is_alive():
                 self.worker = None
                 self.try_demo.configure(state="normal")
@@ -1082,7 +1093,7 @@ class Dashboard:
                     self.slider.configure(to=len(self.review) - 1)
                     self.slider.set(len(self.review) - 1)
                     self.scrub(self.slider.get())
-        self.root.after(90, self.update)
+        self.root.after(5 if self.worker else 80, self.update)
 
     def close(self):
         self.stop.set()

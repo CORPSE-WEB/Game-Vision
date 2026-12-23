@@ -65,7 +65,7 @@ if os.environ.get("GV_TEST_DEMO")=="1":
                 end=time.monotonic()+seconds
                 while not fn() and time.monotonic()<end:
                     root.update()
-                    time.sleep(.02)
+                    time.sleep(.002)
                 assert fn(),app.log.get("1.0","end")
             until(lambda:app.selected and app.selected.pid==app.demo.pid,4)
             xid=app.selected.xid
@@ -77,6 +77,8 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             root.bind("<KeyPress>",lambda e:leaked.append(e.keysym))
             until(lambda:app.log.get("1.0","end").count("Beacon collected")>=4,10)
             assert app.worker is not None and not leaked,leaked
+            print("Capture FPS",round(app.timeline.fps,1))
+            assert app.timeline.fps>10, "Preview stalled between actions"
             print("Two additional beacons in background, no keyboard events in dashboard")
             app.stop_run()
             until(lambda:app.worker is None,4)

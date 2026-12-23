@@ -410,6 +410,9 @@ class Run:
         self.last_message = 0.0
         self.held_until = 0.0
         self.track = None
+        self.capture_fps = 60
+        self.capture_cost = .006
+        self.next_preview = 0.0
 
     def guard(self):
         if self.stop.is_set():
@@ -440,7 +443,37 @@ class Run:
         if time.monotonic() - started > 0.35:
             raise TransientView("Game capture stalled. Try a smaller window.")
         self.timeline.image(frame, self.timeline.detail)
+        elapsed = time.monotonic()-started
+        self.capture_cost=max(.003,elapsed,self.capture_cost*.9)
+        self.next_preview=started+max(1/self.capture_fps,elapsed*1.25)
         return frame, self.timeline.latest()
+
+    def animate_hold(self, until):
+        """Refresh during an action, leaving time for the next control deadline."""
+        if not getattr(self,"_managed",False):
+            self.tick(until)
+            return
+        while True:
+            self.guard()
+            now=time.monotonic()
+            deadline=min(until,self.held_until) if self.win.held else until
+            if now>=until:
+                return
+            due=max(now,self.next_preview)
+            if due+self.capture_cost+.002>=deadline:
+                self.tick(deadline)
+                continue
+            if due>now:
+                self.tick(due)
+                continue
+            try:
+                self.capture()
+            except TransientView as exc:
+                self.win.release()
+                self.track=self.last_move=self.last_scene=None
+                self.tell(f"Preview paused · {exc}")
+                self.tick(until)
+                return
 
     def act(self, d, source):
         self.guard()
@@ -697,11 +730,14 @@ class Run:
                     # scene reappears before inference returns.
                     interrupted = False
                     while pending.empty():
-                        self.tick(time.monotonic() + 1 / 30)
+                        self.tick(max(time.monotonic(),self.next_preview))
+                        if not pending.empty():
+                            break
                         try:
                             self.capture()
                         except TransientView:
                             interrupted = True
+                            self.next_preview=time.monotonic()+1/self.capture_fps
                     try:
                         self.inference = None
                         move = pop(pending)
@@ -803,7 +839,7 @@ class Run:
             self.last_scene = key
             before = current if self.live and self.last_move else None
             # Release on the hold deadline, then review only a post-action image.
-            self.tick(max(self.held_until, time.monotonic() + 0.09) + 0.09)
+            self.animate_hold(max(self.held_until, time.monotonic() + 0.09) + 0.09)
 
             if (self.reflex and self.live and self.track and not self.mouse and not self.background
                     and action.direction!="still" and action.button=="none" and self.last_move):
@@ -814,7 +850,7 @@ class Run:
                         step=self.steer("tap")
                         if step and step.direction==action.direction and step.direction in self.allowed.moves:
                             self.act(step,"Reflex")
-                            self.tick(self.held_until+.09)
+                            self.animate_hold(self.held_until+.09)
                 except TransientView:
                     self.track=None
 

@@ -123,14 +123,11 @@ class Tests(unittest.TestCase):
         win.set_keys.side_effect = lambda keys: win.held.update(keys)
         win.release.side_effect = win.held.clear
         image = np.random.default_rng(1).integers(0, 255, (200, 300, 3), np.uint8)
-        captures = iter([TransientView("blank"), image, image, image, image,
-                         255-image, 255-image, image, image])
-
         def frame():
-            item = next(captures, image)
-            if isinstance(item, Exception):
-                raise item
-            return item
+            # The simulated world changes on input, regardless of preview rate.
+            if win.frame.call_count == 1:
+                raise TransientView("blank")
+            return 255-image if win.set_keys.call_count == 1 else image
 
         win.frame.side_effect = frame
         actions = iter([GameplayUncertain("menu"), GameplayUncertain("uncertain"),

@@ -30,9 +30,10 @@ class Timeline:
         self.first = None
         self.deadline = None
         self.error = None
+        self.live_rgb = (None,None)
         self.detail = ""
 
-    def push(self, started, jpg, gray, keys=()):
+    def push(self, started, jpg, gray, keys=(), rgb=None):
         with self.lock:
             prev = self.frames[-1] if self.frames else None
         change = 0.0
@@ -46,6 +47,7 @@ class Timeline:
                 self.count, started, jpg, gray, change, tuple(keys), self.detail
             )
             self.frames.append(item)
+            self.live_rgb = (item,rgb)
         return item
 
     def image(self, bgr, detail="", keys=()):
@@ -65,7 +67,8 @@ class Timeline:
             interpolation=cv2.INTER_AREA,
         )
         self.detail = detail
-        self.push(start, jpg.tobytes(), gray, keys)
+        # Keep one decoded preview. Replay frames stay compressed.
+        self.push(start, jpg.tobytes(), gray, keys,cv2.cvtColor(small,cv2.COLOR_BGR2RGB))
 
     def snapshot(self):
         with self.lock:
