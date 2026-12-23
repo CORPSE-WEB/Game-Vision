@@ -79,13 +79,13 @@ class Window:
                 or not keymap[code // 8] & (1 << (code % 8))
             ):
                 continue
-            if k in self.held:
+            if k in self.held and not getattr(self,"demo_direct",False):
                 continue
             if k == "F8":
                 raise Stop("Stopped by F8.")
             if self.win is None:
                 return False
-            raise Stop("Stopped on manual input.")
+            raise Stop(f"Stopped on manual input ({k}).")
         if self.win is None:
             if win is None:
                 return False

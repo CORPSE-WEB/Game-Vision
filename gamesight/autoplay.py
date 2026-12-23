@@ -846,7 +846,10 @@ class Run:
                 if self.demo_controller:
                     if self.allowed.keys[:4] not in (("a","d","w","s"),("Left","Right","Up","Down")):
                         raise Stop("Choose WASD or Arrows for Beacon Run.")
+                    win.demo_direct = self.live and not self.background
                     self.tell("Beacon Run · Tracking blue player and gold beacon locally.")
+                    if win.demo_direct:
+                        self.tell("Beacon Run · Window-only controls. Keep the game focused. F8 stops.")
                     self.end = time.monotonic() + self.seconds
                     self.timeline.deadline = self.end
                     self.drive(None,memory)

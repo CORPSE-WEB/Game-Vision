@@ -79,6 +79,25 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             print(log[-640:])
             assert "Game lost focus" in log and "· 0 input attempts ·" not in log
             assert "Active gameplay unconfirmed" not in log and "· 0 matching marker moves" not in log
+            assert "Window-only controls" in log
+            app.start("autoplay")
+            subprocess.run(["xdotool","windowfocus",str(xid)],check=True)
+            until(lambda:app.log.get("1.0","end").count("Window-only controls")>=2,4)
+            try:
+                subprocess.run(["xdotool","keydown","a"],check=True)
+                until(lambda:app.worker is None,4)
+                assert "Stopped on manual input (a)" in app.log.get("1.0","end")
+            finally:
+                subprocess.run(["xdotool","keyup","a"],check=True)
+            if os.environ.get("GV_FULL_RUN")=="1":
+                app.length.set("30 sec")
+                app.start("autoplay")
+                subprocess.run(["xdotool","windowfocus",str(xid)],check=True)
+                until(lambda:app.worker is None,36)
+                root.update()
+                log=app.log.get("1.0","end")
+                print(log[-510:])
+                assert "Session complete." in log and "Beacon collected · 5 this run." in log
         finally:
             app.stop_run()
             app.demo.terminate()

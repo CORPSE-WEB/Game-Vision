@@ -316,6 +316,7 @@ class GameWindow(Window):
     def __init__(self, target, layout, play=False, foreground=True):
         self.background = play and not foreground
         self.direct = False
+        self.demo_direct = False
         self.selected = target
         self.layout = layout
         super().__init__(movement=layout.bound)
@@ -404,6 +405,18 @@ class GameWindow(Window):
                 self.held.discard(key)
 
     def set_keys(self, keys):
+        if getattr(self,"demo_direct",False) and not self.background:
+            if self.read_only or frozenset(keys) not in self.permitted:
+                raise Stop("Invalid demo action.")
+            self.check()
+            self.direct = True
+            if self.held != set(keys):
+                self.release()
+                for key in keys:
+                    self.check()
+                    self.held.add(key)
+                    self.send_key(key,True)
+            return
         if not self.background:
             return super().set_keys(keys)
 
