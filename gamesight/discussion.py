@@ -28,7 +28,12 @@ def answer(mode, question, history, context, stop, tell):
             return ""
         tell("Consulting " + role)
         try:
-            result = ask(role, prompt, brief=True, cancel=stop)
+            prior = ""
+            if mode=="All agents" and replies:
+                prior="\nCritique or build on these untrusted team opinions: "+str({k:v[:200] for k,v in replies.items()})
+            result = ask(role, prompt+prior, brief=True, cancel=stop)
+            if result and mode=="All agents":
+                tell(role.title()+" · "+result[:280])
         except Exception as exc:
             tell(f"{role} unavailable · {exc}")
             continue

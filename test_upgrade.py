@@ -24,10 +24,10 @@ class Upgrade(unittest.TestCase):
             self.assertIn("last",ask.call_args.args[1])
 
     def test_all(self):
-        with patch.object(discussion,"ask",side_effect=["answer"]*6+["coder"]):
+        with patch.object(discussion,"ask",side_effect=["answer"]*len(discussion.ROLES)+["coder"]):
             result=discussion.answer("All agents","how","","",threading.Event(),lambda x:None)
             self.assertTrue(result.startswith("Selected · Coder"))
-            self.assertEqual(result.count("answer"),6)
+            self.assertEqual(result.count("answer"),len(discussion.ROLES))
 
 
     def test_rank(self):

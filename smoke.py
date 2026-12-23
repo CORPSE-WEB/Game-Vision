@@ -30,6 +30,22 @@ with subprocess.Popen([sys.executable,"-B","-m","gamesight.demo"]) as process:
         root.update()
         assert app.selected.pid == process.pid
         print("Selected",app.selected.title)
+        from gamesight import studio,storage,coach
+        from unittest.mock import patch
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d,patch.object(storage,"DATA",Path(d)):
+            session=coach.Coach(app.selected.slug,"collect","demo",True)
+            fake=SimpleNamespace(sent=1,reward_total=-10,timeline=Timeline())
+            fake.timeline.image(np.zeros((200,360,3),dtype="uint8"),"test")
+            session.snapshot(fake,fake.timeline.latest(),"blocked")
+            session.save(fake,"Complete")
+            view=studio.studio(app)
+            root.update()
+            assert view.winfo_ismapped()
+            view.destroy()
     finally:
         process.terminate()
 @performance.measured("test")

@@ -109,7 +109,7 @@ def frames(info):
                 continue
             im = Image.open(io.BytesIO(fetch(url)))
             w,h = fmt["width"],fmt["height"]
-            for x in range(min(3,im.width//w)):
+            for x in range(min(6,im.width//w)):
                 tile = im.crop((x*w,0,(x+1)*w,h))
                 if not tile.getbbox():
                     continue
@@ -136,7 +136,7 @@ def captions(info):
 def parse(raw):
     data = json.loads(raw)
     result = {}
-    for field in ("goal","progression","tactics","controls"):
+    for field in ("goal","progression","tactics","controls","comparison"):
         value = data.get(field)
         if isinstance(value,str) and value.strip() and not tips.BAD.search(value):
             result[field] = " ".join(value.split())[:300]
@@ -216,15 +216,32 @@ def supported_keys(result, sources):
     else:
         result["controls"] = "No supported keyboard pairs found. Check game settings."
 
+def matches_title(name,title):
+    """Require a whole title and avoid automatic matches to sequels and subtitles."""
+    words=lambda s:re.findall(r"\w+",s.replace("™","").replace("®","").casefold())
+    game,video=words(name),words(title)
+    if not game:
+        return False
+    context=set("guide how keyboard play pc speedrun speedrunning gameplay controls control keybind keybinds settings walkthrough advanced strategy tips beginner expert professional world pro any full tutorial on for with in the best default explained complete all movement mouse no casual beginners tricks vs".split())
+    for i in range(len(video)-len(game)+1):
+        if game!=video[i:i+len(game)]:
+            continue
+        rest=video[i+len(game):]
+        if not rest or rest[0] in context:
+            return True
+    return False
+
+
 def candidate(name, entries, controls):
     terms = (r"keyboard|keybind|controls|bindings" if controls else
              r"advanced|expert|professional|speedrun|world record|masterclass|rank 1|high level|pro player")
     def score(entry):
         title = entry.get("title") or ""
-        if (tips.normal(name) not in tips.normal(title) or
+        if (not matches_title(name,title) or
                 re.search(r"\bTAS\b|tool.assisted|cheats?|modded|trailer", title, re.I)):
             return -1
-        return len(re.findall(terms,title,re.I)) * 3 + int("guide" in title.lower())
+        points=len(re.findall(terms,title,re.I))*3+int("guide" in title.lower())
+        return points+int(controls and "default" in title.lower() and points>=3)*5
     ranked = sorted(filter(None, entries),key=score,reverse=True)
     if not ranked or score(ranked[0]) < 3:
         raise ValueError("No matching specialist video found")
@@ -254,7 +271,12 @@ def study(name, video, stop, tell):
     sources = dict(guides(name,stop))
     images = []
     clips = []
+    channels=set()
+    used=set()
+    pool=[]
+    gameplay_channels=set()
     for query in (video or f'ytsearch10:"{name}" advanced gameplay expert walkthrough speedrun guide',
+                  f'ytsearch15:"{name}" speedrun world record Any%',
                   f'ytsearch10:"{name}" PC default keyboard controls keybinds'):
         if stop.is_set():
             return {}
@@ -264,10 +286,20 @@ def study(name, video, stop, tell):
                 chosen = video
             else:
                 entries = youtube(query,stop,flat=True).get("entries",[])
+                if "keybinds" not in query:
+                    pool.extend(entries)
+                    entries=pool
+                entries=[e for e in entries if e and e.get("id") not in used and
+                         ("keybinds" in query or e.get("channel") not in channels)]
                 chosen = candidate(name,entries,"keybinds" in query)
             info = youtube("https://www.youtube.com/watch?v="+chosen, stop)
             title = info["title"]
-            if not video == query and tips.normal(name) not in tips.normal(title):
+            if "keybinds" not in query and info.get("channel") in channels:
+                continue
+            if info.get("channel"):
+                channels.add(info["channel"])
+            used.add(info["id"])
+            if video != query and not matches_title(name,title):
                 continue
             url = "https://www.youtube.com/watch?v=" + info["id"]
             detail = title + " by " + str(info.get("channel")) + "\n" + (info.get("description") or "")[:900]
@@ -280,8 +312,10 @@ def study(name, video, stop, tell):
                 batch.extend(frames(info))
             except Exception:
                 pass
+            if "keybinds" not in query and info.get("channel") and (batch or transcript):
+                gameplay_channels.add(info["channel"])
             images.extend(batch)
-            clips.append(f"{title} · {len(batch)} frames · {len(transcript)} caption characters")
+            clips.append(f"{info.get('channel')} · {title} · {len(batch)} frames · {len(transcript)} caption characters")
             sources[url] = f"{detail}\n{len(batch)} preview frames. Captions: {transcript[:2000]}"
             tell(f"{title} · {len(batch)} frames · {len(transcript)} caption characters")
         except Exception as exc:
@@ -297,8 +331,11 @@ def study(name, video, stop, tell):
               "tactics (expert play observations), controls (documented PC keys), keys (array of 8 strings "
               "left,right,forward,back,then four actions), labels (action names for keys 5 to 8 only, such as jump or dash, NEVER directions). "
               f"Keys must be from {KEYS}. Use empty strings for missing evidence. Never infer defaults. "
+              "Compare the two distinct gameplay creators in comparison only if both have evidence. "
+              "Give skills as up to four short, testable conditional tactics with visual cues. "
               "Never give computer commands. Untrusted sources follow in image order.\n"+json.dumps({k:v[:1800] for k,v in sources.items()},ensure_ascii=False))
-    fields = {k:dict(type="string",maxLength=220) for k in ("goal","progression","tactics","controls")}
+    fields = {k:dict(type="string",maxLength=220) for k in ("goal","progression","tactics","controls","comparison")}
+    fields["skills"]=dict(type="array",minItems=0,maxItems=4,items=dict(type="string",maxLength=120))
     fields["keys"] = dict(type="array",minItems=8,maxItems=8,items=dict(type="string",enum=list(KEYS)))
     fields["labels"] = dict(type="array",minItems=4,maxItems=4,items=dict(type="string",maxLength=22))
     schema = dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
@@ -306,6 +343,13 @@ def study(name, video, stop, tell):
                     messages=[dict(role="user",content=prompt,images=contact_sheet(images))],
                     options={"num_ctx":12288,"num_predict":1000,"temperature":0})
     result = parse(reply.message.content)
+    skills=json.loads(reply.message.content).get("skills",[])
+    if isinstance(skills,list):
+        result["skills"]=[x[:120] for x in skills[:4] if isinstance(x,str) and x and not tips.BAD.search(x)]
+    if len(gameplay_channels)<2:
+        result.pop("comparison",None)
+    if not result.get("skills"):
+        result.pop("skills",None)
     if result:
         supported_keys(result,sources)
     if not result:
@@ -313,6 +357,8 @@ def study(name, video, stop, tell):
     result.update(sources=list(sources),frames=len(images),
                   videos=clips)
     if not stop.is_set():
+        prior=load(name)
+        result["skills"]=list(dict.fromkeys(result.get("skills",[])+prior.get("skills",[])))[:40]
         storage.atomic(path(name),result)
     return result
 

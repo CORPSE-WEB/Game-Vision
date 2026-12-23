@@ -1,0 +1,89 @@
+"""Per-profile tabular learning, checkpointed sessions and sampled local replays."""
+import sqlite3
+import time
+from contextlib import closing
+from . import storage
+
+def connect():
+    storage.DATA.mkdir(parents=True,exist_ok=True,mode=0o700)
+    db=sqlite3.connect(storage.DATA/"sessions.sqlite")
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, game TEXT, goal TEXT,
+        started REAL, status TEXT, actions INTEGER DEFAULT 0, progress INTEGER DEFAULT 0,
+        blocked INTEGER DEFAULT 0, reward REAL DEFAULT 0, notes TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS skills(profile TEXT, scene TEXT, action TEXT, value REAL,
+        visits INTEGER, PRIMARY KEY(profile,scene,action));
+    CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, session INTEGER,
+        step INTEGER, event TEXT, detail TEXT, jpg BLOB);
+    """)
+    return db
+
+class Coach:
+    def __init__(self,slug,goal,profile,record=False):
+        self.record=record
+        self.db=connect()
+        self.db.execute("UPDATE sessions SET status='Interrupted' WHERE status='Running'")
+        self.id=self.db.execute("INSERT INTO sessions(game,goal,started,status) VALUES(?,?,?,'Running')",
+                                (slug,goal[:300],time.time())).lastrowid
+        self.db.commit()
+        self.profile=profile
+        self.bad=self.good=self.next_frame=self.next_save=0
+        self.failures={}
+        self.hits={}
+
+    def learned(self,scene):
+        return self.db.execute("SELECT action,round(value,2),visits FROM skills WHERE profile=? AND scene=? ORDER BY value DESC",
+                               (self.profile,scene)).fetchall()
+
+    def feedback(self,scene,action,outcome,event,next_scene):
+        bad=event in ("blocked","death","damage") or outcome=="blocked"
+        good=not bad and (outcome=="progress" or event in ("collect","progress","kill","craft","dodge"))
+        if not (bad or good):
+            return
+        self.bad+=int(bad)
+        self.good+=int(good)
+        counts=self.failures if bad else self.hits
+        counts[action]=counts.get(action,0)+1
+        future=max([0.0]+[r[1] for r in self.learned(next_scene)]) if not bad else 0
+        target=(-1 if bad else 1)+.55*future
+        self.db.execute("""INSERT INTO skills VALUES(?,?,?,?,1)
+          ON CONFLICT(profile,scene,action) DO UPDATE SET
+          value=.65*value+.35*excluded.value, visits=visits+1""",
+          (self.profile,scene,action,target))
+
+    def alternative(self,scene,action,allowed):
+        rows=self.learned(scene)
+        if not any(a==action and q<-.45 and n>=2 for a,q,n in rows):
+            return None
+        return next((a for a,q,n in rows if n>=2 and q>.45 and a in allowed
+                     and a.endswith("|none") and a!="still|none"),None)
+
+    def snapshot(self,run,frame,event):
+        now=time.monotonic()
+        if self.record and (now>=self.next_frame or event in ("damage","death","blocked")):
+            self.next_frame=now+2
+            self.db.execute("INSERT INTO clips(session,step,event,detail,jpg) VALUES(?,?,?,?,?)",
+                            (self.id,run.sent,event,run.timeline.detail,frame.jpg))
+            self.db.execute("DELETE FROM clips WHERE id <= (SELECT id FROM clips ORDER BY id DESC LIMIT 1 OFFSET 1800)")
+        if self.db.in_transaction:
+            self.db.commit()
+        if now>=self.next_save:
+            self.next_save=now+5
+            self.save(run,"Running")
+
+    def save(self,run,status):
+        top=lambda counts: max(counts,key=counts.get) if counts else "unknown"
+        notes=f"Most progress: {top(self.hits)}. Most setbacks: {top(self.failures)}."
+        self.db.execute("UPDATE sessions SET status=?,actions=?,progress=?,blocked=?,reward=?,notes=? WHERE id=?",
+                        (status,run.sent,self.good,self.bad,run.reward_total,notes,self.id))
+        self.db.commit()
+        if status!="Running":
+            self.db.close()
+
+def history(slug):
+    with closing(connect()) as db:
+        return db.execute("SELECT id,started,goal,status,actions,progress,blocked,reward,notes FROM sessions WHERE game=? ORDER BY id DESC LIMIT 40",(slug,)).fetchall()
+
+def replay(session):
+    with closing(connect()) as db:
+        return db.execute("SELECT step,event,detail,jpg FROM clips WHERE session=? ORDER BY id",(session,)).fetchall()

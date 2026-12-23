@@ -9,3 +9,4 @@
 !verify.sh
 !backup.sh
 !smoke.py
+!verify_gameplay.py

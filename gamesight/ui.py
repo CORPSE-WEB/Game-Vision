@@ -17,7 +17,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageTk
 
-from . import tips, discussion, research
+from . import tips, discussion, research, studio, voice, coach
 from .autoplay import Run, task, pop
 from .emergency import monitor
 from .controls import PRESETS, SLOTS, Mapping, windows
@@ -148,6 +148,11 @@ class Dashboard:
         self.worker = None
         self.messages = queue.SimpleQueue()
         self.chat_log = {}
+        self.last_answers = {}
+        self.record=tk.BooleanVar()
+        self.practice=tk.BooleanVar()
+        self.reflex=tk.BooleanVar()
+        self.read_aloud=tk.BooleanVar()
         self.chat_results = queue.SimpleQueue()
         self.route = tk.StringVar(value="Auto")
         self.question = tk.StringVar()
@@ -251,6 +256,8 @@ class Dashboard:
         label(activity, "Activity", 12, TEXT, True).pack(side="left")
         self.try_demo = button(activity, "Open demo game", self.open_demo)
         self.try_demo.pack(side="right")
+        button(activity,"History",lambda:studio.studio(self)).pack(side="right",padx=4)
+        button(activity,"Voice",lambda:voice.microphone(self)).pack(side="right")
         self.log = ScrolledText(
             left,
             bg=WELL,
@@ -618,7 +625,7 @@ class Dashboard:
             guide = research.load(self.game_name.get())
             notes = ScrolledText(p, height=12, width=38, bg=WELL, fg=TEXT, wrap="word", padx=8,pady=6)
             notes.pack(fill="both",expand=True)
-            for key in ("goal","progression","controls","tactics","frames","videos","sources"):
+            for key in ("goal","progression","controls","tactics","comparison","skills","frames","videos","sources"):
                 if key in guide:
                     value = guide[key]
                     notes.insert("end",key.title()+" · "+("\n".join(value) if isinstance(value,list) else str(value))+"\n\n")
@@ -666,6 +673,7 @@ class Dashboard:
             command("Send", "chat", True)
         elif page == "Agents":
             title("Local AI Team")
+            helptext("Chat also includes Navigator, Researcher, Trainer, Critic and Performance. Specialists share local models.")
             for name, role in (
                 ("Game Vision OSS", "Coordinator"),
                 ("Qwen Vision", "Gameplay"),
@@ -885,9 +893,15 @@ class Dashboard:
             self.timeline,
         )
 
+        record,practice,reflex=self.record.get(),self.practice.get(),self.reflex.get()
         guide = research.load(public)
-        lesson = " ".join(guide.get(k,"") for k in ("progression","tactics"))
+        lesson = " ".join(guide.get(k,"") for k in ("progression","tactics","comparison"))
+        lesson=" ".join([*guide.get("skills",[])[:2],lesson])
         context = f"{public} · {args[3]} · {self.mapping.keys} {self.mapping.labels} · {lesson}"
+        if mode=="chat" and self.selected:
+            context += " Recent sessions (estimated): "+str([r[4:] for r in coach.history(self.selected.slug)[:3]])
+            context += str(guide.get("sources",[])[:4])[:280]
+            context += self.metrics.sample(self.timeline,self.state.get(),False)
         def run():
             try:
                 if mode == "research":
@@ -921,6 +935,7 @@ class Dashboard:
                             if custom in ("play","preview"):
                                 game.prompt_goal = (public + " · " if public else "") + args[3]
                                 game.guide_notes = lesson
+                                game.record,game.practice,game.reflex=record,practice,reflex
                             game.run()
                             if (mode == "autoplay" and auto_learning and not self.stop.is_set()
                                     and game.outcomes and game.outcomes.changes):
@@ -1024,6 +1039,9 @@ class Dashboard:
     def update(self):
         while not self.chat_results.empty():
             key, reply = self.chat_results.get()
+            self.last_answers[key]=reply
+            if self.read_aloud.get():
+                voice.speak(reply)
             self.chat_log[key] = (self.chat_log.get(key,"")+reply+"\n\n")[-30000:]
             if self.page.get()=="Chat" and not self.worker:
                 self.populate()

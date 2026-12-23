@@ -22,3 +22,14 @@ Teach records demonstrations. Predict tests lessons without sending keys. Tips a
 Open Performance in the header during a session for Linux CPU, memory, AMD GPU, capture throughput and recent local inference timings. Screen → Share Wayland window opens a one-window desktop portal for observation with the local vision model. Use Stop to close sharing. Game input requires a verified X11 or XWayland window.
 
 Run ./verify.sh for the unit suite and Xvfb dashboard check. The reinstall script checks the existing data, runs verification and creates a local Git bundle before installation. If GitHub CLI is authenticated as CORPSE-WEB, it also tries a private source push. Use git bundle verify on a bundle and git clone <bundle> <new-directory> to recover the source in a fresh directory. Keep bundles and application data private.
+
+## Training and review
+
+Choose a game and open History in the Activity toolbar. Play now records local session summaries and per-scene action values under ~/.local/share/game-vision/sessions.sqlite. Scores are model estimates. The history graph shows the share of rated actions associated with progress, oldest on the left, up to 16 runs with the selected window profile. Sessions can have different objectives and lengths.
+
+* Practice loop adjusts route advice every eight confirmed views. A repeatedly unsuccessful movement can be replaced with a short, previously successful movement for that scene and objective. Continuous offline training also uses practice mode and cached guides.
+* Marker reflexes allow at most one extra movement tap for an already confirmed, moving player approaching a distinct colored target. This requires stable foreground keyboard gameplay. The vision model reviews the result before another move.
+* Record local replays saves a sampled game image every two seconds and on estimated setbacks. Recording is off by default. History can scrub the last 1,800 saved samples across profiles and skip to setbacks. These samples can include material visible in the game. They stay outside Git.
+* Voice listens locally for three seconds per click. Commands include stop, show performance, show history, show guide, show chat, read goal and read answer. Use Stop or F8 for emergencies. Enable spoken chat replies in History. Requires arecord, pocketsphinx, pocketsphinx-en-us and espeak-ng.
+* Chat adds navigator, researcher, trainer, critic and performance roles sharing the existing models. All agents passes excerpts of earlier answers to later specialists. History searches saved session notes and guide suggestions. YouTube comparisons depend on finding two distinct channels and usable evidence. Samples are sparse, creator credentials and tactics are unverified.
+* Startup retries model loading twice. Checkpoints survive interruptions and unfinished runs are marked interrupted on the next Play. Gameplay never resumes after a process crash without a new session.

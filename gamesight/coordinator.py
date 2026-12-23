@@ -6,7 +6,14 @@ import time
 
 from .models import ROOT, client, select
 
+SPECIALISTS = {"navigator":"vision","researcher":"coordinator","trainer":"strategy",
+               "critic":"reviewer","performance":"coder"}
 ROLES = {
+    "navigator":"Plan movement, waypoints and escape routes based on provided game evidence.",
+    "researcher":"Compare supplied guide and video evidence. Explain conflicts and missing sources.",
+    "trainer":"Analyze progress and setbacks. Recommend a measurable practice drill.",
+    "critic":"Review proposed tactics for mistakes and unsupported assumptions.",
+    "performance":"Use measured GPU memory, latency and capture rates to identify bottlenecks.",
     "vision": "Explain visible gameplay, HUD, game controls and perception. Never claim to see absent images.",
     "developer": "Explain implementation, installation and integration choices.",
     "reviewer": "Identify risks and propose tests, checks and troubleshooting steps.",
@@ -36,7 +43,7 @@ def ask(role, prompt, *, brief=False, cancel=None):
             if cancel.is_set():
                 return ""
         ai = client(100 if brief else 300)
-        model = select(ai, role)
+        model = select(ai, SPECIALISTS.get(role,role))
         if cancel is not None and cancel.is_set():
             return ""
         response = measured(role+" model")(ai.chat)(

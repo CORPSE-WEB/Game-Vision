@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import models
+from . import models, research
 from .autoplay import Run, pop, task
 from .controls import Mapping
 from .emergency import monitor
@@ -81,6 +81,8 @@ def train(appid, cfg, stop):
             target, layout, "play", goal, remaining, False, tell, stop, Timeline(),
             game=name, background=True, training=True, check_environment=require_offline,
         )
+        guide=research.load(name)
+        session.guide_notes=" ".join([guide.get("progression",""),guide.get("tactics",""),*guide.get("skills",[])[:2]])
         session.run(already_locked=True)
         if stop.is_set():
             return
