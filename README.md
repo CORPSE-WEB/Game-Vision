@@ -16,3 +16,9 @@ Chat shares recent conversation across the six local roles for the selected game
 
 Teach records demonstrations. Predict tests lessons without sending keys. Tips and F7 request local advice. Screen uses OBS for observation. The separate continuous Steam rotation in Agents still requires Offline Mode and the authorized list in ~/.local/share/game-vision/agents/autonomous.json.
 
+
+## Development and monitoring
+
+Open Performance in the header during a session for Linux CPU, memory, AMD GPU, capture throughput and recent local inference timings. Screen → Share Wayland window opens a one-window desktop portal for observation with the local vision model. Use Stop to close sharing. Game input requires a verified X11 or XWayland window.
+
+Run ./verify.sh for the unit suite and Xvfb dashboard check. The reinstall script checks the existing data, runs verification and creates a local Git bundle before installation. If GitHub CLI is authenticated as CORPSE-WEB, it also tries a private source push. Use git bundle verify on a bundle and git clone <bundle> <new-directory> to recover the source in a fresh directory. Keep bundles and application data private.

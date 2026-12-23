@@ -29,7 +29,8 @@ backup="$(mktemp -d "$PWD/upgrade-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 )
 (cd "$backup" && sha256sum installed-and-learning.tar > SHA256SUMS)
 printf 'Verified backup in %s\n' "$backup"
-"$python" -B -m unittest discover
+./verify.sh
+if [[ -d .git ]]; then ./backup.sh; fi
 "$python" -B agent.py --install-only
 desktop-file-validate "$HOME/.local/share/applications/local-game-vision.desktop"
 (

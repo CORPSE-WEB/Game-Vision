@@ -177,6 +177,9 @@ def parse(raw, layout, mouse, markers=None, review=False):
         raise GameplayUncertain("Invalid response from local Ollama.") from exc
 
 
+from .performance import measured
+
+@measured("decision")
 def decide(ai, image, layout, goal, mouse, previous, example, context="",
            prior=None, model=MODEL):
     markers = {}
@@ -237,7 +240,7 @@ def decide(ai, image, layout, goal, mouse, previous, example, context="",
         + f"Last move: {previous}. Demonstration match: {example or 'unknown'}. "
         + f"Goal: {goal[:300]}"
     )
-    reply = ai.chat(
+    reply = measured("vision model")(ai.chat)(
         model=model,
         format=fmt,
         messages=[{"role": "user", "content": prompt, "images": [prior, image] if prior else [image]}],

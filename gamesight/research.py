@@ -243,6 +243,9 @@ def contact_sheet(images):
     return [out.getvalue()]
 
 
+from .performance import measured
+
+@measured("research")
 def study(name, video, stop, tell):
     name = tips.public_name(name)
     if video and not re.fullmatch(r"[\w-]{11}", video, re.ASCII):

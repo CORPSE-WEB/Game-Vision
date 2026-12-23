@@ -324,6 +324,8 @@ if __name__=="__main__":
         "development",
         "research",
         "discussion",
+        "performance",
+        "portal",
     ]
     package = AGENT / "gamesight"
     if package.is_symlink():

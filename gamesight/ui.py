@@ -142,6 +142,9 @@ class Dashboard:
         root.geometry("1130x820")
         root.minsize(940, 720)
         root.configure(bg=BG, padx=22, pady=16)
+        from .performance import Monitor
+        self.metrics = Monitor()
+        self.performance_window = None
         self.worker = None
         self.messages = queue.SimpleQueue()
         self.chat_log = {}
@@ -189,6 +192,7 @@ class Dashboard:
             header, "■   Stop", self.stop_run, "#983d52", width=10, state="disabled"
         )
         self.cancel.pack(side="right")
+        button(header,"Performance",self.performance).pack(side="right",padx=8)
         label(header, size=11, color=MINT, bold=True, textvariable=self.state).pack(
             side="right", padx=18
         )
@@ -289,6 +293,20 @@ class Dashboard:
             ),
         )
         self.update()
+
+    def performance(self):
+        if self.performance_window and self.performance_window.winfo_exists():
+            self.performance_window.lift()
+            return
+        top = self.performance_window = tk.Toplevel(self.root,bg=PANEL,padx=22,pady=18)
+        top.title("Game Vision · Performance")
+        label(top,"Performance",18,MINT,True).pack(anchor="w")
+        output=label(top,"",12,TEXT,width=42)
+        output.pack(fill="both",expand=True)
+        def refresh():
+            output.configure(text=self.metrics.sample(self.timeline,self.state.get(),bool(self.worker)))
+            top.after(1000,refresh)
+        refresh()
 
     def update_clock(self, *_):
         deadline = self.timeline.deadline
@@ -684,7 +702,8 @@ class Dashboard:
             label(p, "Capture rate  ·  fps", 10, TEXT, True).pack(fill="x", pady=(8, 0))
             self.control += segmented(p, ["15", "30", "60"], self.fps)
             field("What to look for  ·  optional", self.observe_goal)
-            command("Watch", "watch", True)
+            command("Share Wayland window", "portal", True)
+            command("Watch with OBS", "watch")
             command("Test one frame", "test")
             helptext(
                 "Test describes one frame. Watch follows changes across frames. Neither mode sends controls or learns keys."
@@ -829,6 +848,7 @@ class Dashboard:
                 "predict": "Predicting",
                 "test": "Testing",
                 "watch": "Watching",
+                "portal": "Wayland observation",
                 "lookup": "Looking up tips",
                 "chat": "Consulting team",
                 "research": "Researching game",
@@ -888,6 +908,9 @@ class Dashboard:
                 elif mode == "continuous":
                     # The child reserves F8 before the first Steam launch.
                     self.run_ai_module(mode)
+                elif mode == "portal":
+                    from .portal import watch
+                    watch(self.stop,self.timeline,self.tell,goal)
                 elif mode in ("test", "watch"):
                     self.session(mode, goal, self.tell, self.stop, self.timeline, fps)
                 else:

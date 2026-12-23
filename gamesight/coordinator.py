@@ -16,6 +16,9 @@ ROLES = {
 }
 
 
+from .performance import measured
+
+@measured("agent")
 def ask(role, prompt, *, brief=False, cancel=None):
     if role not in ROLES:
         raise ValueError("Unsupported agent role")
@@ -36,7 +39,7 @@ def ask(role, prompt, *, brief=False, cancel=None):
         model = select(ai, role)
         if cancel is not None and cancel.is_set():
             return ""
-        response = ai.chat(
+        response = measured(role+" model")(ai.chat)(
             model=model,
             messages=[
                 {"role": "system", "content": ROLES[role]},
