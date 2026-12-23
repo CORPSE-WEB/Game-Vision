@@ -73,23 +73,34 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             subprocess.run(["xdotool","windowraise",str(xid),"windowfocus",str(xid)],check=True)
             until(lambda:app.log.get("1.0","end").count("Beacon collected")>=2,10)
             root.focus_force()
+            leaked=[]
+            root.bind("<KeyPress>",lambda e:leaked.append(e.keysym))
+            until(lambda:app.log.get("1.0","end").count("Beacon collected")>=4,10)
+            assert app.worker is not None and not leaked,leaked
+            print("Two additional beacons in background, no keyboard events in dashboard")
+            app.stop_run()
             until(lambda:app.worker is None,4)
             root.update()
             log=app.log.get("1.0","end")
             print(log[-640:])
-            assert "Game lost focus" in log and "· 0 input attempts ·" not in log
+            assert "Game lost focus" not in log and "· 0 input attempts ·" not in log
             assert "Active gameplay unconfirmed" not in log and "· 0 matching marker moves" not in log
             assert "Window-only controls" in log
+            app.background.set(False)
             app.start("autoplay")
             subprocess.run(["xdotool","windowfocus",str(xid)],check=True)
             until(lambda:app.log.get("1.0","end").count("Window-only controls")>=2,4)
+            root.focus_force()
+            until(lambda:"Waiting for game focus" in app.log.get("1.0","end"),4)
+            subprocess.run(["xdotool","windowfocus",str(xid)],check=True)
+            until(lambda:"AI resumed" in app.log.get("1.0","end"),4)
             try:
                 subprocess.run(["xdotool","keydown","a"],check=True)
                 until(lambda:"Manual control · AI resumes" in app.log.get("1.0","end"),4)
                 assert app.worker is not None
             finally:
                 subprocess.run(["xdotool","keyup","a"],check=True)
-            until(lambda:"AI resumed" in app.log.get("1.0","end"),4)
+            until(lambda:app.log.get("1.0","end").count("AI resumed")>=2,4)
             until(lambda:"Beacon collected" in app.log.get("1.0","end").split("AI resumed")[-1],7)
             subprocess.run(["xdotool","key","F8"],check=True)
             until(lambda:app.worker is None,4)

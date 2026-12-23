@@ -167,7 +167,7 @@ class Dashboard:
             value="Progress through this level and avoid hazards."
         )
         self.allow_mouse = tk.BooleanVar()
-        self.background = tk.BooleanVar()
+        self.background = tk.BooleanVar(value=True)
         self.selected = None
         self.demo = None
         self.mapping = Mapping.preset("WASD")
@@ -384,7 +384,7 @@ class Dashboard:
             if self.demo is None or self.selected.pid != self.demo.pid:
                 self.objective.set("Progress through this level and avoid hazards.")
         self.allow_mouse.set(False)
-        self.background.set(False)
+        self.background.set(True)
         try:
             self.mapping = self.selected.load()
         except (ValueError, KeyError, OSError) as exc:
@@ -447,14 +447,15 @@ class Dashboard:
         self.tabs[0].invoke()
         if self.demo is None or self.demo.poll() is not None:
             self.demo = subprocess.Popen(
-                [sys.executable, str(Path(__file__).with_name("demo.py"))],
+                [sys.executable, str(Path(__file__).with_name("demo.py")), "--control-pipe"],
+                stdin=subprocess.PIPE,bufsize=0,
                 start_new_session=True,
             )
         self.objective.set(
             DEMO_GOAL
         )
         self.tell(
-            "Beacon Run · Select Play, then focus the game window. The demo accepts WASD or arrow keys."
+            "Beacon Run · Select Play. Background keyboard is enabled by default. The demo accepts WASD or arrow keys."
         )
 
         def find(attempt=0):
@@ -540,7 +541,7 @@ class Dashboard:
             mouse.pack(anchor="w", pady=(0, 7))
             self.control.append(mouse)
             bg_keys = tk.Checkbutton(
-                p, text="Background keyboard (if supported)",
+                p, text="Keep playing in background (keyboard only)",
                 variable=self.background, command=lambda: self.allow_mouse.set(False),
                 bg=PANEL, fg=TEXT, selectcolor=WELL, activebackground=PANEL,
                 activeforeground=MINT, font=("Ubuntu", 10),
@@ -942,6 +943,8 @@ class Dashboard:
                                 game.guide_notes = lesson
                                 game.record,game.practice,game.reflex=record,practice,reflex
                             game.demo_controller=demo
+                            if demo and background:
+                                game.demo_pipe=self.demo.stdin
                             game.run()
                             if (not demo and mode == "autoplay" and auto_learning and not self.stop.is_set()
                                     and game.outcomes and game.outcomes.changes):

@@ -14,6 +14,10 @@ class ManualInput(Exception):
     """Yield live control until physical keys are released."""
 
 
+class FocusAway(ManualInput):
+    """Wait for the selected game before continuing foreground input."""
+
+
 class TransientView(Stop):
     """Window still exists but there is no usable image yet."""
 
@@ -69,6 +73,8 @@ class Window:
         if self.win is not None and (
             not win or win.id != self.win.id or pid != self.pid
         ):
+            if getattr(self,"resume_focus",False):
+                raise FocusAway()
             raise Stop("Game lost focus. Stopped.")
         keymap = self.d.query_keymap()
         if win is not None and self.win is not None and self.help_code:

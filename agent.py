@@ -536,7 +536,7 @@ def main(argv=None):
                 Timeline(),
                 game="" if opt.no_tips else (opt.tips_game or tips.game_name(target)),
                 topic=opt.topic,
-                background=opt.background,
+                background=opt.background or (opt.play and not opt.mouse),
             )
             with monitor(stop, tell):
                 game.run()

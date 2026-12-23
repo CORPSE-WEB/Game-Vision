@@ -1,6 +1,8 @@
 """Beacon Run, a standalone keyboard game for trying out a controller."""
 
 import math
+import sys
+import os
 import time
 import tkinter as tk
 
@@ -39,6 +41,8 @@ class BeaconRun:
             (192, 265),
         ]
         self.held = set()
+        self.remote = {}
+        self.buffer = b""
         self.last = time.monotonic()
         self.phase = 0.0
         root.bind("<KeyPress>", lambda e: self.held.add(e.keysym.lower()))
@@ -57,14 +61,32 @@ class BeaconRun:
             tags=tag,
         )
 
+    def receive(self,stream,mask):
+        data=os.read(stream.fileno(),1024)
+        if not data:
+            self.remote.clear()
+            self.screen.tk.deletefilehandler(stream)
+            return
+        self.buffer+=data
+        while b"\n" in self.buffer:
+            line,self.buffer=self.buffer.split(b"\n",1)
+            key=line[1:].decode("ascii","ignore").lower()
+            if key not in ("a","s","d","w","up","down","left","right"):
+                continue
+            if line.startswith(b"+"):
+                self.remote[key]=time.monotonic()+.75
+            else:
+                self.remote.pop(key,None)
+
     def draw(self):
         now = time.monotonic()
         dt = min(now - self.last, 0.08)
         self.last = now
         self.phase += dt * 4
 
+        active=self.held | {key for key,end in self.remote.items() if now<end}
         def down(*keys):
-            return int(bool(set(keys) & self.held))
+            return int(bool(set(keys) & active))
 
         dx = down("d", "right") - down("a", "left")
         dy = down("s", "down") - down("w", "up")
@@ -118,5 +140,7 @@ class BeaconRun:
 
 if __name__ == "__main__":
     root = tk.Tk(className="BeaconRun")
-    BeaconRun(root)
+    game=BeaconRun(root)
+    if "--control-pipe" in sys.argv:
+        root.tk.createfilehandler(sys.stdin,tk.READABLE,game.receive)
     root.mainloop()

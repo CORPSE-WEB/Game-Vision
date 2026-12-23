@@ -17,7 +17,7 @@ from . import models, storage, tips, tracking, coach
 from .controls import POINTER, GameWindow, WindowChanged, identity
 from .frames import preview
 from .learning import Lessons, Outcomes, Stuck
-from .observe import ManualInput, Stop, TransientView
+from .observe import FocusAway, ManualInput, Stop, TransientView
 from .storage import exclusive
 
 REWARDS = {
@@ -636,16 +636,17 @@ class Run:
         while True:
             try:
                 return self._play_steps(ai,memory,model)
-            except ManualInput:
-                self.yield_controls()
+            except ManualInput as cause:
+                self.yield_controls(cause)
 
-    def yield_controls(self):
+    def yield_controls(self,cause=None):
         self.win.release()
         self.track = self.last_scene = self.last_move = None
         self.previous = "none"
         self.last_observation = ""
         self.unresponsive = self.wait_count = 0
-        self.tell("Manual control · AI resumes after key release.")
+        self.tell("Waiting for game focus · Session still running." if isinstance(cause,FocusAway)
+                  else "Manual control · AI resumes after key release.")
         since = None
         while True:
             try:
@@ -791,10 +792,7 @@ class Run:
             if (self.background and self.unresponsive >= 3
                     and self.win.direct and not self.win.focused()[0]):
                 self.tell("Background input unconfirmed. Waiting for focus before retrying.")
-                until = time.monotonic() + 30
                 while not self.win.focused()[0]:
-                    if time.monotonic() >= until:
-                        break
                     self.tick(time.monotonic() + 0.2)
                 self.unresponsive = 0
                 before = None
@@ -860,6 +858,7 @@ class Run:
             self.win = win
             memory = self.layout.memory(self.target)
             drive = self.mode in ("play", "preview")
+            win.resume_focus = drive
             if self.allowed != self.layout:
                 self.tell("Using movement and jump only. Legacy action labels conflict with game bindings.")
             if self.background:
@@ -884,10 +883,11 @@ class Run:
                 if self.demo_controller:
                     if self.allowed.keys[:4] not in (("a","d","w","s"),("Left","Right","Up","Down")):
                         raise Stop("Choose WASD or Arrows for Beacon Run.")
-                    win.demo_direct = self.live and not self.background
+                    win.demo_direct = self.live
+                    win.demo_pipe = getattr(self,"demo_pipe",None)
                     self.tell("Beacon Run · Tracking blue player and gold beacon locally.")
                     if win.demo_direct:
-                        self.tell("Beacon Run · Window-only controls. Keep the game focused. F8 stops.")
+                        self.tell("Beacon Run · Window-only controls. F8 stops.")
                     self.end = time.monotonic() + self.seconds
                     self.timeline.deadline = self.end
                     self.drive(None,memory)

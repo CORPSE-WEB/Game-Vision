@@ -16,7 +16,7 @@ from Xlib.protocol import event
 
 from . import storage
 from .lessons import Memory
-from .observe import ManualInput, Stop, Window
+from .observe import FocusAway, ManualInput, Stop, Window
 from .storage import atomic
 
 # Match executable names as well as WM_CLASS. Browser app windows may
@@ -340,7 +340,13 @@ class GameWindow(Window):
 
     def check(self):
         if not self.background:
-            return super().check()
+            try:
+                return super().check()
+            except FocusAway:
+                info = inspect_window(self.d,self.client)
+                if not self.selected.same_selection(info):
+                    raise WindowChanged("Selected game closed or changed.")
+                raise
 
         info = inspect_window(self.d, self.client)
         if not self.selected.same(info):
@@ -371,6 +377,13 @@ class GameWindow(Window):
         return True
 
     def send_key(self, key, pressed):
+        pipe=getattr(self,"demo_pipe",None)
+        if pipe is not None:
+            try:
+                pipe.write((("+" if pressed else "-")+key+"\n").encode("ascii"))
+            except (OSError,ValueError) as exc:
+                raise WindowChanged("Demo control connection closed.") from exc
+            return
         cls = event.KeyPress if pressed else event.KeyRelease
         mask = X.KeyPressMask if pressed else X.KeyReleaseMask
 
@@ -409,7 +422,7 @@ class GameWindow(Window):
                 self.held.discard(key)
 
     def set_keys(self, keys):
-        if getattr(self,"demo_direct",False) and not self.background:
+        if getattr(self,"demo_direct",False):
             if self.read_only or frozenset(keys) not in self.permitted:
                 raise Stop("Invalid demo action.")
             self.check()
