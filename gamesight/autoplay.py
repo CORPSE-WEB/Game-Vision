@@ -17,7 +17,7 @@ from . import models, storage, tips, tracking, coach
 from .controls import POINTER, GameWindow, WindowChanged, identity
 from .frames import preview
 from .learning import Lessons, Outcomes, Stuck
-from .observe import Stop, TransientView
+from .observe import ManualInput, Stop, TransientView
 from .storage import exclusive
 
 REWARDS = {
@@ -632,6 +632,36 @@ class Run:
         if self.game:
             self.tell(f"Local DeepSeek tips · {self.game} · F7 requests a tip")
 
+        self.inference = None
+        while True:
+            try:
+                return self._play_steps(ai,memory,model)
+            except ManualInput:
+                self.yield_controls()
+
+    def yield_controls(self):
+        self.win.release()
+        self.track = self.last_scene = self.last_move = None
+        self.previous = "none"
+        self.last_observation = ""
+        self.unresponsive = self.wait_count = 0
+        self.tell("Manual control · AI resumes after key release.")
+        since = None
+        while True:
+            try:
+                self.guard()
+                if since is None:
+                    since = time.monotonic()
+                if time.monotonic()-since >= .25 and (
+                        self.inference is None or not self.inference.empty()):
+                    self.inference = None
+                    self.tell("AI resumed · Checking the current view.")
+                    return
+            except ManualInput:
+                since = None
+            self.stop.wait(.02)
+
+    def _play_steps(self,ai,memory,model):
         demo_previous = None
         before = None
         while True:
@@ -657,7 +687,7 @@ class Run:
                         example = None
                     context = self.context(key)
                     image = preview(capture.jpg, 448) if self.retries and not self.mouse else capture.jpg
-                    pending = task(
+                    self.inference = pending = task(
                         decide, ai, image, self.allowed, self.prompt_goal, self.mouse,
                         self.previous, example, context, preview(before.jpg, 320) if before else None, model,
                     )
@@ -672,6 +702,7 @@ class Run:
                         except TransientView:
                             interrupted = True
                     try:
+                        self.inference = None
                         move = pop(pending)
                     except GameplayUncertain:
                         raise
@@ -836,7 +867,14 @@ class Run:
             else:
                 self.tell(f"Focus {self.target.title[:60]}. F8 stops.")
             until = time.monotonic() + 60
-            while not win.check():
+            self.inference = None
+            while True:
+                try:
+                    if win.check():
+                        break
+                except ManualInput:
+                    self.yield_controls()
+                    break
                 if self.stop.wait(0.035):
                     raise Stop("Stopped.")
                 if time.monotonic() >= until:
@@ -857,7 +895,10 @@ class Run:
                 for attempt in range(3):
                     ready = task(warm)
                     while ready.empty():
-                        self.tick(time.monotonic() + 0.05)
+                        try:
+                            self.tick(time.monotonic() + 0.05)
+                        except ManualInput:
+                            self.yield_controls()
                     try:
                         ai, model = pop(ready)
                         break
@@ -865,7 +906,10 @@ class Run:
                         if attempt==2:
                             raise
                         self.tell("Model startup failed. Retrying with controls released.")
-                        self.tick(time.monotonic()+2**attempt)
+                        try:
+                            self.tick(time.monotonic()+2**attempt)
+                        except ManualInput:
+                            self.yield_controls()
                 self.end = time.monotonic() + self.seconds
                 self.timeline.deadline = self.end
                 self.drive(ai, memory, model)

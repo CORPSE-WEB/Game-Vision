@@ -85,10 +85,15 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             until(lambda:app.log.get("1.0","end").count("Window-only controls")>=2,4)
             try:
                 subprocess.run(["xdotool","keydown","a"],check=True)
-                until(lambda:app.worker is None,4)
-                assert "Stopped on manual input (a)" in app.log.get("1.0","end")
+                until(lambda:"Manual control · AI resumes" in app.log.get("1.0","end"),4)
+                assert app.worker is not None
             finally:
                 subprocess.run(["xdotool","keyup","a"],check=True)
+            until(lambda:"AI resumed" in app.log.get("1.0","end"),4)
+            until(lambda:"Beacon collected" in app.log.get("1.0","end").split("AI resumed")[-1],7)
+            subprocess.run(["xdotool","key","F8"],check=True)
+            until(lambda:app.worker is None,4)
+            print("Manual pause, automatic resume, collection and F8 verified")
             if os.environ.get("GV_FULL_RUN")=="1":
                 app.length.set("30 sec")
                 app.start("autoplay")

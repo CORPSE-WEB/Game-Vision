@@ -16,7 +16,7 @@ from Xlib.protocol import event
 
 from . import storage
 from .lessons import Memory
-from .observe import Stop, Window
+from .observe import ManualInput, Stop, Window
 from .storage import atomic
 
 # Match executable names as well as WM_CLASS. Browser app windows may
@@ -360,6 +360,10 @@ class GameWindow(Window):
             if down and not self.help_pressed:
                 self.request_help = True
             self.help_pressed = down
+        if self.focused()[0]:
+            for name,code in self.codes.items():
+                if code and (self.direct or name not in self.held) and keys[code//8] & (1 << (code%8)):
+                    raise ManualInput()
         if self.held and not self.direct and not self.focused()[0]:
             self.release()
         self.win = self.client
@@ -437,7 +441,9 @@ class GameWindow(Window):
             keymap = self.d.query_keymap()
             for name, code in self.codes.items():
                 if code and name not in self.held and keymap[code // 8] & (1 << (code % 8)):
-                    raise Stop("Stopped by F8." if name == "F8" else "Stopped on manual input.")
+                    if name=="F8":
+                        raise Stop("Stopped by F8.")
+                    raise ManualInput()
             for key in self.held - keys:
                 xtest.fake_input(self.d, X.KeyRelease, self.codes[key])
                 self.held.discard(key)

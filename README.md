@@ -36,3 +36,5 @@ Choose a game and open History in the Activity toolbar. Play now records local s
 ## Beacon Run
 
 Use Open demo game, then Play and focus Beacon Run. The built-in collection goal uses a local pixel tracker scoped to the demo process that this dashboard launched. It recognizes the blue player and gold diamond at rest and accepts WASD or arrow controls. Other windows and custom goals use the vision model. The Xvfb smoke test uses xdotool to verify actual collection and focus-loss stopping.
+
+During Play, manual gameplay keys temporarily yield control. After release and a short quiet interval, Game Vision checks a new frame before acting. The session clock continues. F8 or Stop ends the run. Foreground Play still stops on focus loss.

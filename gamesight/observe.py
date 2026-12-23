@@ -10,6 +10,10 @@ class Stop(Exception):
     pass
 
 
+class ManualInput(Exception):
+    """Yield live control until physical keys are released."""
+
+
 class TransientView(Stop):
     """Window still exists but there is no usable image yet."""
 
@@ -85,6 +89,8 @@ class Window:
                 raise Stop("Stopped by F8.")
             if self.win is None:
                 return False
+            if not self.read_only:
+                raise ManualInput()
             raise Stop(f"Stopped on manual input ({k}).")
         if self.win is None:
             if win is None:
