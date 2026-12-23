@@ -15,10 +15,23 @@ for tab in app.tabs:
 app.performance()
 root.update()
 assert app.performance_window.winfo_ismapped()
-demo=tk.Toplevel(root)
-game=BeaconRun(demo)
-root.update()
-print("X11 windows",len(windows()))
+import subprocess
+import sys
+app.tabs[0].invoke()
+with subprocess.Popen([sys.executable,"-B","-m","gamesight.demo"]) as process:
+    try:
+        for _ in range(80):
+            matches=[w for w in windows() if w.pid==process.pid and w.title=="Beacon Run"]
+            if matches:
+                break
+            time.sleep(.05)
+        assert matches, "Missing demo window"
+        app.choose_window(matches[0])
+        root.update()
+        assert app.selected.pid == process.pid
+        print("Selected",app.selected.title)
+    finally:
+        process.terminate()
 @performance.measured("test")
 def sample():
     time.sleep(.01)
