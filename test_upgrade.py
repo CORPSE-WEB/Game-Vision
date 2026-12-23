@@ -44,3 +44,39 @@ class Upgrade(unittest.TestCase):
         data={}
         research.supported_keys(data,{"source":"Jump: Z. X = attack. Dash: C. Dash: D."})
         self.assertEqual(data["keys"][4:],["z","x","",""])
+
+    def test_steam_keys(self):
+        cfg='"a" "+left"\n"d" "+right"\n"w" "+forward"\n"s" "+back"\n"SPACE" "+jump"\n"e" "+use"\n"b" "buymenu"\n"x" "+jump; other"'
+        layout=research.valve_layout(cfg)
+        self.assertEqual(layout.keys,("a","d","w","s","space","e","",""))
+        self.assertEqual(layout.labels[:2],("jump","interact"))
+        self.assertNotIn("e",research.valve_layout(cfg+'\n"e" "unbind"').bound)
+
+    def test_plan(self):
+        from unittest.mock import Mock
+        from gamesight.controls import Mapping
+        target=Mock(browser=True)
+        target.settings.is_file.return_value=False
+        guide=dict(goal="Reach the exit",control_version=2)
+        research.supported_keys(guide,{"source":"Move with WASD. Jump: Z"})
+        layout,goal,origin=research.plan(target,"Example",guide)
+        self.assertEqual(goal,"Reach the exit")
+        self.assertEqual(layout.keys[:5],("a","d","w","s","z"))
+        self.assertEqual(origin,"Guide defaults")
+        target.settings.is_file.return_value=True
+        target.load.return_value=Mapping.preset("Arrows")
+        self.assertEqual(research.plan(target,"Example",guide)[0],target.load.return_value)
+        self.assertEqual(research.plan(target,"Example",guide,False)[0],layout)
+        target.save.assert_not_called()
+
+    def test_objective_rejects_video_description(self):
+        self.assertTrue(research.needs_lookup({"goal":"Showcase gameplay","control_version":2}))
+        self.assertFalse(research.needs_lookup({"goal":"Find the exit","control_version":2}))
+
+    def test_no_cross_game_reuse(self):
+        from unittest.mock import Mock
+        target=Mock(browser=True)
+        target.settings.is_file.return_value=False
+        _,goal,source=research.plan(target,"Other",{})
+        self.assertIn("visible",goal)
+        self.assertIn("Unverified",source)

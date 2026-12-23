@@ -123,6 +123,7 @@ class SelectionTests(unittest.TestCase):
         app = ui.Dashboard.__new__(ui.Dashboard)
         app.page = SimpleNamespace(get=lambda: "Play")
         app.game_name = Mock()
+        app.objective = Mock()
         app.video = Mock()
         app.guide_names = {}
         app.allow_mouse, app.background = Mock(), Mock()

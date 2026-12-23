@@ -67,10 +67,15 @@ def train(appid, cfg, stop):
     target = launch(appid, stop)
     if stop.is_set():
         return
-    layout = target.load() if target.settings.exists() else Mapping.preset(PRESETS.get(appid, "WASD"))
     name = GAMES[appid]
+    guide=research.load(name)
+    layout,selected_goal,origin=research.plan(target,name,guide)
+    if origin=="Unverified WASD preset":
+        layout=Mapping.preset(PRESETS.get(appid,"WASD"))
     goal = (f"Learn {name} through offline gameplay. Explore, navigate, avoid obstacles "
             "and learn from observed action outcomes.")
+    if research.objective(guide):
+        goal=selected_goal
     remaining = cfg["session_seconds"]
     deadline = time.monotonic() + remaining
     changed = None
@@ -81,7 +86,6 @@ def train(appid, cfg, stop):
             target, layout, "play", goal, remaining, False, tell, stop, Timeline(),
             game=name, background=True, training=True, check_environment=require_offline,
         )
-        guide=research.load(name)
         session.guide_notes=" ".join([guide.get("progression",""),guide.get("tactics",""),*guide.get("skills",[])[:2]])
         session.run(already_locked=True)
         if stop.is_set():

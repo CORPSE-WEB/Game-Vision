@@ -21,7 +21,7 @@ import obsws_python as obs
 import ollama
 from Xlib.error import DisplayError
 
-from gamesight import tips, models
+from gamesight import tips, models, research
 from gamesight.emergency import monitor
 from gamesight.autoplay import Run
 from gamesight.controls import PRESETS, Mapping, windows
@@ -523,12 +523,18 @@ def main(argv=None):
                 if opt.teach
                 else "predict"
             )
-            layout = Mapping.preset(opt.layout) if opt.layout else target.load()
+            public=opt.tips_game or tips.game_name(target)
+            guide=research.load(public)
+            layout,auto_goal,origin=research.plan(target,public,guide)
+            if opt.layout:
+                layout=Mapping.preset(opt.layout)
+                origin="Explicit preset"
+            tell(origin+" · "+research.describe(layout.playable(target)))
             game = Run(
                 target,
                 layout,
                 mode,
-                opt.goal or "Progress through the current level.",
+                opt.goal or auto_goal,
                 opt.seconds or (30 if opt.play or opt.preview else 120),
                 opt.mouse,
                 tell,

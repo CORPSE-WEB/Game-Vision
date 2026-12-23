@@ -37,6 +37,28 @@ with subprocess.Popen([sys.executable,"-B","-m","gamesight.demo"]) as process:
         from types import SimpleNamespace
         import numpy as np
         with tempfile.TemporaryDirectory() as d,patch.object(storage,"DATA",Path(d)):
+            from gamesight import research
+            from contextlib import nullcontext
+            public="Example Platform Game"
+            example={"goal":"Reach the gate","control_version":2,
+                     "keys":["Left","Right","Up","Down","z","","",""],
+                     "labels":["jump","","",""]}
+            storage.atomic(research.path(public),example)
+            app.game_name.set(public)
+            app.resolve_plan()
+            app.describe()
+            assert app.objective.get()==example["goal"] and app.mapping.buttons["jump"]==("z",)
+            with patch("gamesight.ui.Run") as factory,patch("gamesight.ui.monitor",return_value=nullcontext()):
+                app.start("preview")
+                app.worker.join(3)
+                time.sleep(.12)
+                root.update()
+                assert factory.call_args.args[1].keys[4]=="z"
+                assert factory.call_args.args[3]=="Reach the gate"
+            print("Cached game objective and key mapping reached Preview")
+            app.game_name.set("")
+            app.resolve_plan()
+            assert app.objective.get()!=example["goal"]
             session=coach.Coach(app.selected.slug,"collect","demo",True)
             fake=SimpleNamespace(sent=1,reward_total=-10,timeline=Timeline())
             fake.timeline.image(np.zeros((200,360,3),dtype="uint8"),"test")

@@ -158,13 +158,16 @@ class Dashboard:
         self.question = tk.StringVar()
         self.video = tk.StringVar()
         self.research_auto = tk.BooleanVar(value=True)
-        self.goals = {}
+        self.control_origin="Select a game"
+        self.pending_guide=None
+        self.plan_name=""
+        self.prefer_saved=tk.BooleanVar(value=True)
         self.stop = threading.Event()
         self.timeline = Timeline()
         self.review = []
         self.page = tk.StringVar(value="Play")
         self.objective = tk.StringVar(
-            value="Progress through this level and avoid hazards."
+            value="Select a window to choose an objective."
         )
         self.allow_mouse = tk.BooleanVar()
         self.background = tk.BooleanVar(value=True)
@@ -356,6 +359,8 @@ class Dashboard:
             if not preferred and (announce or old.browser):
                 self.tell("Window or tab changed. Select the game window again.")
         self.selected = target
+        if not target:
+            self.resolve_plan()
         self.describe()
 
     def choose_window(self, target):
@@ -364,34 +369,50 @@ class Dashboard:
             self.guide_names[previous.slug] = self.game_name.get()
         self.selected = target
         if not target.same_selection(previous):
-            if previous:
-                self.goals[previous.slug] = self.objective.get()
             self.video.set("")
             self.question.set("")
+            self.prefer_saved.set(True)
             self.game_name.set(self.guide_names.get(target.slug, tips.game_name(target)))
-            if self.demo is None or target.pid != self.demo.pid:
-                self.objective.set(self.goals.get(target.slug, "Progress through this level and avoid hazards."))
-            public = self.game_name.get()
-            if public and self.research_auto.get() and not research.load(public):
-                self.root.after_idle(lambda: self.start("research") if self.selected == target and self.game_name.get()==public else None)
-            elif not public and (self.demo is None or target.pid!=self.demo.pid):
-                self.tell("Enter the public game name on Guide for web and YouTube research.")
             self.tip_topic.set("auto")
             if target.browser:
                 self.tell("Browser selected. Keep the game tab active. A title change stops control.")
-        if not self.selected.same_selection(previous) and self.objective.get().startswith(
-            "Move the blue player to collect gold"
-        ):
-            if self.demo is None or self.selected.pid != self.demo.pid:
-                self.objective.set("Progress through this level and avoid hazards.")
         self.allow_mouse.set(False)
         self.background.set(True)
-        try:
-            self.mapping = self.selected.load()
-        except (ValueError, KeyError, OSError) as exc:
-            self.tell(f"Could not load saved controls · {exc}")
-            self.mapping = Mapping.preset("WASD")
+        self.resolve_plan(search=True)
         self.describe()
+
+    def is_demo(self):
+        return bool(self.selected and self.demo is not None and self.demo.poll() is None
+                    and self.selected.pid==self.demo.pid and self.selected.title=="Beacon Run")
+
+    def resolve_plan(self,search=False):
+        target=self.selected
+        if not target:
+            self.objective.set("Select a window to choose an objective.")
+            self.plan_name=""
+            self.control_origin="Select a game"
+            return
+        public=self.game_name.get().strip()
+        self.plan_name=public
+        guide=research.load(public)
+        try:
+            if self.is_demo():
+                self.mapping=target.load()
+                self.objective.set(DEMO_GOAL)
+                self.control_origin="Beacon Run"
+                return
+            self.mapping,goal,self.control_origin=research.plan(target,public,guide,self.prefer_saved.get())
+            self.objective.set(goal)
+        except (ValueError,KeyError,OSError,TypeError) as exc:
+            self.mapping=Mapping.preset("WASD")
+            self.control_origin="Unverified WASD preset"
+            self.objective.set(research.objective(guide) or "Follow the visible objective.")
+            self.tell(f"Could not read controls · {exc}")
+        if not public:
+            self.tell("Enter the public game name on Guide for game-specific research.")
+        elif search and self.research_auto.get() and research.needs_lookup(guide):
+            self.root.after_idle(lambda:self.start("research") if self.selected==target and
+                                 self.game_name.get().strip()==public and not self.worker else None)
 
     def describe(self):
         caption = "Game or browser"
@@ -415,7 +436,7 @@ class Dashboard:
             if k
         ]
         note = "   ".join(items) or "Mouse only · enable mouse input below"
-        self.summary.configure(text=note)
+        self.summary.configure(text=self.control_origin+" · "+note)
         if self.page.get() == "Play":
             self.tip_note.set(
                 ("Tips · " + self.game_name.get())
@@ -438,6 +459,8 @@ class Dashboard:
             self.describe()
             return
         self.mapping = layout
+        self.control_origin="Saved controls"
+        self.prefer_saved.set(True)
         if self.page.get() == "Teach":
             self.discard()
         self.describe()
@@ -515,7 +538,8 @@ class Dashboard:
         self.summary = label(p, "", 9, MUTED, wraplength=330)
         self.summary.pack(fill="x", pady=(0, 2))
         if page == "Play":
-            field("Goal", self.objective)
+            heading("AI objective")
+            label(p,size=9,color=MINT,textvariable=self.objective,wraplength=425).pack(fill="x",pady=(0,4))
             heading("Play timer · enter 1–240 minutes")
             timer_row = row()
             self.timer_entry = ttk.Combobox(
@@ -615,6 +639,8 @@ class Dashboard:
             self.control.append(b)
 
         page = self.page.get()
+        if page in ("Play","Teach") and self.selected and self.plan_name!=self.game_name.get().strip():
+            self.resolve_plan(search=True)
         if page == "Guide":
             title("Game research")
             field("Public game name", self.game_name)
@@ -635,7 +661,7 @@ class Dashboard:
                 notes.insert("end","Choose a game on Play. Steam names are detected locally. Enter a public name for other windows.")
             notes.configure(state="disabled")
             displayed_name = self.game_name.get()
-            def apply(keys):
+            def review_keys():
                 if displayed_name != self.game_name.get():
                     self.tell("Name changed. Research the new title before applying suggestions.")
                     return
@@ -643,21 +669,21 @@ class Dashboard:
                 if not self.selected or not current:
                     self.tell("Select a window and research its game first.")
                     return
-                if keys and current.get("keys"):
+                if current.get("keys"):
                     layout = Mapping(tuple(current["keys"]),tuple(current["labels"]),self.mapping.profile)
                     def save(layout):
                         self.page.set("Play")
                         self.change_mapping(layout)
                     edit(self.root,self.selected,layout,save)
-                elif not keys and current.get("goal"):
-                    self.objective.set(current["goal"])
-                    self.page.set("Play")
                 else:
-                    self.tell("No supported suggestion. Check the sources or edit manually.")
-            for text,keys in [("Review suggested keys",True),("Use suggested goal",False)]:
-                b=button(p,text,lambda k=keys:apply(k))
-                b.pack(fill="x",pady=2)
-                self.control.append(b)
+                    self.tell("No supported web keys. Play shows the active layout.")
+            review=button(p,"Review web keybinds",review_keys)
+            review.pack(fill="x",pady=2)
+            self.control.append(review)
+            saved=tk.Checkbutton(p,text="Prefer my saved bindings over automatic controls",
+                variable=self.prefer_saved,command=self.resolve_plan,bg=PANEL,fg=TEXT,selectcolor=WELL)
+            saved.pack(anchor="w")
+            self.control.append(saved)
             helptext("Sends public game name or video ID to Steam, Wikipedia and YouTube. Verify the title, player and controls. Notes are saved locally.")
         elif page == "Chat":
             title("Ask the team")
@@ -834,6 +860,11 @@ class Dashboard:
                 self.timer_entry.selection_range(0, "end")
                 return
         public = self.game_name.get().strip()
+        if custom:
+            self.resolve_plan()
+            self.describe()
+        if mode=="research" and public:
+            self.pending_guide=(self.selected,public)
         video = self.video.get().strip()
         route, question, key = self.route.get(), self.question.get().strip(), self.chat_key()
         history = self.chat_log.get(key,"")
@@ -883,6 +914,9 @@ class Dashboard:
                     and self.selected.title=="Beacon Run" and self.objective.get()==DEMO_GOAL)
         if demo:
             auto_tips=False
+        if custom in ("play","preview"):
+            self.tell(self.control_origin+" · "+research.describe(self.mapping.playable(self.selected)))
+            self.tell("AI objective · "+self.objective.get())
         if mode == "autoplay" and auto_tips and not public:
             self.tell(
                 "Set a game name under Tips to enable DeepSeek advice."
@@ -918,7 +952,7 @@ class Dashboard:
                             return
                     result = pop(pending)
                     if result and not self.stop.is_set():
-                        self.tell("Guide ready · Review suggested controls and goal under Guide.")
+                        self.tell("Guide ready · Play will use the researched objective and resolved controls.")
                 elif mode == "chat":
                     pending = task(discussion.answer,route,question,history,context,self.stop,self.tell)
                     while pending.empty():
@@ -1081,6 +1115,10 @@ class Dashboard:
                 self.last_drawn=item
             if not self.worker.is_alive():
                 self.worker = None
+                if self.pending_guide:
+                    if self.pending_guide==(self.selected,self.game_name.get().strip()):
+                        self.resolve_plan()
+                    self.pending_guide=None
                 self.try_demo.configure(state="normal")
                 for w in self.tabs:
                     w.configure(state="normal")

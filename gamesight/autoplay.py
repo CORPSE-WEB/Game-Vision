@@ -264,7 +264,9 @@ def decide(ai, image, layout, goal, mouse, previous, example, context="",
             if mouse
             else ""
         )
-        + f" Keyboard bindings for this game: {bindings}. "
+        + f" Active keyboard bindings for this game: {bindings}. "
+        "Use only these bindings. Choose the next reachable step toward the objective. "
+        "Prioritize current HUD objectives, team and game mode over general guide advice. "
         + "For outcome, use progress or blocked only if visible. Use unclear on the first move. "
         "Use help_topic none unless you are stuck or need gameplay advice, then choose the closest topic. "
         + "Evaluate the LAST action, not the next action. "
