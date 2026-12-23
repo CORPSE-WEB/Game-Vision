@@ -122,10 +122,16 @@ if os.environ.get("GV_TEST_DEMO")=="1":
                 subprocess.run(["xdotool","keydown","a"],check=True)
                 until(lambda:"Manual control · AI resumes" in app.log.get("1.0","end"),4)
                 assert app.worker is not None
+                until(lambda:"Watching manual gameplay" in app.log.get("1.0","end"),3)
+                time.sleep(.65)
             finally:
                 subprocess.run(["xdotool","keyup","a"],check=True)
             until(lambda:app.log.get("1.0","end").count("AI resumed")>=2,4)
-            until(lambda:"Beacon collected" in app.log.get("1.0","end").split("AI resumed")[-1],7)
+            assert "manual examples" in app.log.get("1.0","end"),app.log.get("1.0","end")
+            learned=app.mapping.memory(app.selected)
+            print("Manual examples saved and reloaded:",learned.count)
+            assert learned.count>=5 and learned.moves[learned.y[0]]=="left|none"
+            until(lambda:"Beacon collected" in app.log.get("1.0","end").split("AI resumed")[-1],9)
             subprocess.run(["xdotool","key","F8"],check=True)
             until(lambda:app.worker is None,4)
             print("Manual pause, automatic resume, collection and F8 verified")

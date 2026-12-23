@@ -133,3 +133,27 @@ class Stuck:
         ):
             return "strategy"
         return ""
+
+class Demonstration:
+    """Stage coarse movement examples until live gameplay has been confirmed."""
+    def __init__(self):
+        self.rows=deque(maxlen=600)
+        self.lesson=Lessons(self)
+        self.first=self.latest=None
+
+    def add(self,descriptor,action,duration):
+        self.rows.append((descriptor,action,duration))
+
+    def observe(self,frame,action,now,jpg):
+        if self.first is None:
+            self.first=jpg
+        self.latest=jpg
+        self.lesson.sample(frame,action,now)
+
+    def commit(self,memory,now):
+        self.lesson.finish(now)
+        for row in self.rows:
+            memory.add(*row)
+        if self.rows:
+            memory.save()
+        return len(self.rows)

@@ -714,7 +714,7 @@ class Dashboard:
                 label(p, role, 9, MUTED).pack(fill="x", pady=(0, 5))
 
             toggle = tk.Checkbutton(
-                p, text="Learn automatically after Play",
+                p, text="Learn during manual control and after Play",
                 variable=self.auto_learning,
                 bg=PANEL, fg=TEXT, selectcolor=WELL,
                 activebackground=PANEL
@@ -978,6 +978,7 @@ class Dashboard:
                                 game.guide_notes = lesson
                                 game.record,game.practice,game.reflex=record,practice,reflex
                             game.capture_fps=fps
+                            game.learn_manual=auto_learning
                             game.demo_controller=demo
                             if demo and background:
                                 game.demo_pipe=self.demo.stdin

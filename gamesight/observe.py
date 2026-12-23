@@ -124,6 +124,9 @@ class Window:
     def frame(self):
         if not self.check():
             raise Stop("Focus the selected game window.")
+        return self.read_frame(self.check)
+
+    def read_frame(self, validate):
         size = self.win.get_geometry()
         if (
             size.width < self.min_size[0]
@@ -135,9 +138,9 @@ class Window:
         try:
             view = self.read_pixels(size)
         except (error.BadMatch, error.BadDrawable) as exc:
-            self.check()
+            validate()
             raise TransientView("Game window is resizing or not yet drawable.") from exc
-        self.check()
+        validate()
         if not view or len(view.data) != size.height * size.width * 4:
             raise TransientView("Cannot read the game window.")
         arr = np.frombuffer(view.data, np.uint8).reshape(size.height, size.width, 4)

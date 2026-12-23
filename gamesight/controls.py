@@ -376,6 +376,25 @@ class GameWindow(Window):
         self.pid = self.selected.pid
         return True
 
+    def demonstration(self):
+        """Only observe mapped keys in the verified foreground game after AI release."""
+        def validate():
+            if self.held or self.win is None or not self.focused()[0]:
+                raise FocusAway()
+            state=self.d.query_keymap()
+            down={name for name,code in self.codes.items()
+                  if code and state[code//8] & (1 << (code%8))}
+            if "F8" in down:
+                raise Stop("Stopped by F8.")
+            if not down or not down.issubset(self.layout.bound):
+                raise ManualInput()
+            return tuple(k for k in self.layout.bound if k in down)
+        held=validate()
+        frame=self.read_frame(validate)
+        if held!=validate():
+            raise ManualInput()
+        return frame,held
+
     def send_key(self, key, pressed):
         pipe=getattr(self,"demo_pipe",None)
         if pipe is not None:

@@ -40,3 +40,8 @@ Use Open demo game, then Play. The built-in collection goal uses a local pixel t
 During Play, manual gameplay keys temporarily yield control. After release and a short quiet interval, Game Vision checks a new frame before acting. The session clock continues. F8 or Stop ends the run. Keyboard Play defaults to background operation. Games that ignore background keys may need focus again. Mouse mode and foreground-only Play release controls when focus changes and resume after refocusing the selected game. Keep the game open and unminimized.
 
 Screen → Play and OBS capture target adjusts preview sampling (15, 30 or 60 FPS, default 60). Capture FPS measures Game Vision frames. Game rendering and model decisions have separate rates. The live dashboard skips duplicates and prioritizes the newest preview.
+## Manual learning during Play
+
+Enable learning under Agents and focus the selected game. Hold mapped movement keys to demonstrate a route. After release, Game Vision checks the first and last sampled views for gameplay before saving examples. It ignores unfocused windows and does not learn mouse trajectories. F8 stops the run.
+
+For CS2, spawn as your own player in Practice with bots. Close the buy menu and scoreboard and wait for the round to start. A spectator nameplate, including a BOT card, blocks movement. Slow or stale vision results can still delay input.
