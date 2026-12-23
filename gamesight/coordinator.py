@@ -1,0 +1,66 @@
+"""Sequential, local-only strategy, planning and programming requests."""
+
+import fcntl
+import json
+import time
+
+from .models import ROOT, client, select
+
+ROLES = {
+    "vision": "Explain visible gameplay, HUD, game controls and perception. Never claim to see absent images.",
+    "developer": "Explain implementation, installation and integration choices.",
+    "reviewer": "Identify risks and propose tests, checks and troubleshooting steps.",
+    "coordinator": "Coordinate Game Vision agents and prioritize improvements.",
+    "strategy": "Analyze gameplay failures. Admit uncertainty. Explain progression and tactics for local or online play.",
+    "coder": "Propose Python improvements. Preserve all emergency stop and safety checks.",
+}
+
+
+def ask(role, prompt, *, brief=False, cancel=None):
+    if role not in ROLES:
+        raise ValueError("Unsupported agent role")
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (ROOT / "inference.lock").open("a") as lock:
+        if cancel is None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            while not cancel.is_set():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    cancel.wait(0.1)
+            if cancel.is_set():
+                return ""
+        ai = client(100 if brief else 300)
+        model = select(ai, role)
+        if cancel is not None and cancel.is_set():
+            return ""
+        response = ai.chat(
+            model=model,
+            messages=[
+                {"role": "system", "content": ROLES[role]},
+                {"role": "user", "content": prompt},
+            ],
+            think=False if brief and model.startswith("deepseek-r1") else None,
+            keep_alive=0,
+            options={"num_ctx": 8192 if brief else 16384,
+                     "num_predict": 850 if brief else 4096, "temperature": 0.2},
+        )
+        if cancel is not None and cancel.is_set():
+            return ""
+        answer = response.message.content.strip()
+        if not answer:
+            raise RuntimeError(f"{model} returned no final answer.")
+        record = dict(time=time.time(), role=role, model=model, task=prompt, answer=answer)
+        folder = ROOT / "memory"
+        folder.mkdir(exist_ok=True)
+        with (folder / "history.jsonl").open("a") as out:
+            out.write(json.dumps(record) + "\n")
+        return answer
+
+
+if __name__ == "__main__":
+    while (role := input("Agent (coordinator, strategy, coder or exit): ").strip()) != "exit":
+        if role in ROLES:
+            print(ask(role, input("Task: ")))

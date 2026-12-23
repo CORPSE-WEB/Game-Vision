@@ -1,0 +1,11 @@
+*
+!.gitignore
+!README.md
+!agent.py
+!gamesight/
+!gamesight/*.py
+!test_*.py
+!reinstall-game-vision.sh
+!verify.sh
+!backup.sh
+!smoke.py
