@@ -74,6 +74,9 @@ class Coach:
     def save(self,run,status):
         top=lambda counts: max(counts,key=counts.get) if counts else "unknown"
         notes=f"Most progress: {top(self.hits)}. Most setbacks: {top(self.failures)}."
+        if not run.sent and hasattr(run, "last_pause"):
+            notes = (f"{run.confirmed} confirmed views, {run.retry_checks} short checks. "
+                     f"Last pause · {run.last_pause or 'No decision completed'}")
         self.db.execute("UPDATE sessions SET status=?,actions=?,progress=?,blocked=?,reward=?,notes=? WHERE id=?",
                         (status,run.sent,self.good,self.bad,run.reward_total,notes,self.id))
         self.db.commit()
