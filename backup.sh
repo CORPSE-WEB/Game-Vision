@@ -6,7 +6,7 @@ git diff --cached --quiet || git commit -qm "Verified Game Vision $(date -u +%FT
 mkdir -p backups
 chmod 700 backups
 bundle="backups/$(git rev-parse --short HEAD).bundle"
-git bundle create "$bundle" main
+git bundle create "$bundle" main HEAD
 git bundle verify "$bundle"
 repo=CORPSE-WEB/Game-Vision
 if [[ "$(gh api user --jq .login 2>/dev/null || true)" != CORPSE-WEB ]]; then
