@@ -18,7 +18,7 @@ from tkinter.scrolledtext import ScrolledText
 from PIL import Image, ImageTk
 
 from . import tips, discussion, research, studio, voice, coach
-from .autoplay import Run, task, pop
+from .autoplay import Run, task, pop, DEMO_GOAL
 from .emergency import monitor
 from .controls import PRESETS, SLOTS, Mapping, windows
 from .frames import Timeline
@@ -373,7 +373,7 @@ class Dashboard:
             public = self.game_name.get()
             if public and self.research_auto.get() and not research.load(public):
                 self.root.after_idle(lambda: self.start("research") if self.selected == target and self.game_name.get()==public else None)
-            elif not public:
+            elif not public and (self.demo is None or target.pid!=self.demo.pid):
                 self.tell("Enter the public game name on Guide for web and YouTube research.")
             self.tip_topic.set("auto")
             if target.browser:
@@ -451,7 +451,7 @@ class Dashboard:
                 start_new_session=True,
             )
         self.objective.set(
-            "Move the blue player to collect gold beacons. Use hold to cross long distances."
+            DEMO_GOAL
         )
         self.tell(
             "Beacon Run · Select Play, then focus the game window. The demo accepts WASD or arrow keys."
@@ -876,6 +876,11 @@ class Dashboard:
         auto_tips = self.auto_tips.get()
         background = self.background.get()
         auto_learning = self.auto_learning.get()
+        demo = bool(custom in ("play","preview") and self.demo is not None
+                    and self.demo.poll() is None and self.selected.pid==self.demo.pid
+                    and self.selected.title=="Beacon Run" and self.objective.get()==DEMO_GOAL)
+        if demo:
+            auto_tips=False
         if mode == "autoplay" and auto_tips and not public:
             self.tell(
                 "Set a game name under Tips to enable DeepSeek advice."
@@ -936,8 +941,9 @@ class Dashboard:
                                 game.prompt_goal = (public + " · " if public else "") + args[3]
                                 game.guide_notes = lesson
                                 game.record,game.practice,game.reflex=record,practice,reflex
+                            game.demo_controller=demo
                             game.run()
-                            if (mode == "autoplay" and auto_learning and not self.stop.is_set()
+                            if (not demo and mode == "autoplay" and auto_learning and not self.stop.is_set()
                                     and game.outcomes and game.outcomes.changes):
                                 self.run_ai_module("experience", str(game.outcomes.path))
                         elif mode in ("experience", "team", "development"):

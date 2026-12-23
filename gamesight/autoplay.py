@@ -101,6 +101,47 @@ class Decision:
         )
 
 
+DEMO_GOAL = "Move the blue player to collect gold beacons. Use hold to cross long distances."
+
+
+def beacon_positions(frame):
+    """Find the demo's two solid fills in the playfield, excluding HUD and labels."""
+    if frame.shape != (500,856,3):
+        raise GameplayUncertain("Unexpected demo window size.")
+    field=frame[85:445,26:830]
+    def point(color,low,high):
+        mask=cv2.inRange(field,color,color)
+        # The player ring can cross the beacon and split its visible fill.
+        pixels=cv2.findNonZero(mask)
+        if pixels is None or not low<=len(pixels)<=high:
+            raise GameplayUncertain("Waiting for blue player and gold beacon.")
+        x,y,w,h=cv2.boundingRect(pixels)
+        if not (24<=w<=44 and 24<=h<=44):
+            raise GameplayUncertain("Unclear demo marker shape.")
+        return np.array([x+w/2,y+h/2])
+    return point((255,137,39),450,1100),point((32,189,255),280,900)
+
+
+def beacon_move(frame,previous):
+    player,target=beacon_positions(frame)
+    offset=target-player
+    axis=int(abs(offset[1])>abs(offset[0]))
+    distance=abs(offset[axis])
+    direction=(("left","right"),("up","down"))[axis][int(offset[axis]>0)]
+    duration="hold" if distance>135 else "step" if distance>60 else "tap"
+    outcome=event="unclear"
+    if previous is not None:
+        old,goal=previous
+        if np.linalg.norm(goal-target)>45:
+            outcome,event="progress","collect"
+        elif np.linalg.norm(offset)<np.linalg.norm(goal-old)-2:
+            outcome=event="progress"
+        elif np.linalg.norm(player-old)<2:
+            outcome=event="blocked"
+    return Decision("Blue player to gold beacon",direction,"none",duration,
+                    outcome=outcome,reward_event=event),(player,target)
+
+
 def schema(layout, mouse, markers=None, review=False):
     choices = list(layout.buttons) + (list(POINTER) if mouse else [])
     fields = {
@@ -328,6 +369,8 @@ class Run:
         if self.background and mouse:
             raise ValueError("Background mode supports keyboard controls only.")
         self.training = training
+        self.beacons = 0
+        self.demo_controller = False
         self.coach = None
         self.practice = training
         self.record = self.reflex = False
@@ -589,6 +632,7 @@ class Run:
         if self.game:
             self.tell(f"Local DeepSeek tips · {self.game} · F7 requests a tip")
 
+        demo_previous = None
         before = None
         while True:
             self.guard()
@@ -599,39 +643,48 @@ class Run:
                     self.lookup("general", True)
                 self.poll_tips()
                 key = self.outcomes.context(frame)
-                example = memory.predict(frame)
-                if example and example[0] not in self.allowed.actions:
-                    example = None
-                context = self.context(key)
-                image = preview(capture.jpg, 448) if self.retries and not self.mouse else capture.jpg
-                pending = task(
-                    decide, ai, image, self.allowed, self.prompt_goal, self.mouse,
-                    self.previous, example, context, preview(before.jpg, 320) if before else None, model,
-                )
-                # Never queue another request or apply a second action during
-                # review. A blank frame invalidates this decision even if the
-                # scene reappears before inference returns.
-                interrupted = False
-                while pending.empty():
-                    self.tick(time.monotonic() + 1 / 30)
+                if self.demo_controller:
+                    prior_positions=demo_previous
+                    move,demo_previous=beacon_move(frame,demo_previous)
+                    current,example=capture,None
+                    if move.reward_event=="collect":
+                        if self.live:
+                            self.beacons+=1
+                            self.tell(f"Beacon collected · {self.beacons} this run.")
+                else:
+                    example = memory.predict(frame)
+                    if example and example[0] not in self.allowed.actions:
+                        example = None
+                    context = self.context(key)
+                    image = preview(capture.jpg, 448) if self.retries and not self.mouse else capture.jpg
+                    pending = task(
+                        decide, ai, image, self.allowed, self.prompt_goal, self.mouse,
+                        self.previous, example, context, preview(before.jpg, 320) if before else None, model,
+                    )
+                    # Never queue another request or apply a second action during
+                    # review. A blank frame invalidates this decision even if the
+                    # scene reappears before inference returns.
+                    interrupted = False
+                    while pending.empty():
+                        self.tick(time.monotonic() + 1 / 30)
+                        try:
+                            self.capture()
+                        except TransientView:
+                            interrupted = True
                     try:
-                        self.capture()
-                    except TransientView:
-                        interrupted = True
-                try:
-                    move = pop(pending)
-                except GameplayUncertain:
-                    raise
-                except Exception as exc:
-                    raise TransientView(f"Ollama · {exc}") from exc
-                _, current = self.capture()
-                if interrupted or not fresh(
-                    capture, current, move.button in POINTER,
-                    (move.x, move.y) if move.button == "click" else None,
-                ):
-                    raise TransientView("View changed or decision expired.")
+                        move = pop(pending)
+                    except GameplayUncertain:
+                        raise
+                    except Exception as exc:
+                        raise TransientView(f"Ollama · {exc}") from exc
+                    _, current = self.capture()
+                    if interrupted or not fresh(
+                        capture, current, move.button in POINTER,
+                        (move.x, move.y) if move.button == "click" else None,
+                    ):
+                        raise TransientView("View changed or decision expired.")
             except (TransientView, GameplayUncertain) as exc:
-                before = None
+                before = demo_previous = None
                 self.recover(exc)
                 continue
 
@@ -649,6 +702,10 @@ class Run:
                         before, capture, self.last_move.split("|")[0],
                         self.track[0] if self.track else None, True,
                     )
+                    if self.demo_controller and prior_positions is not None:
+                        delta=demo_previous[0]-prior_positions[0]
+                        vector={"right":(1,0),"left":(-1,0),"up":(0,-1),"down":(0,1)}
+                        evidence="marker" if delta @ vector.get(self.last_move.split("|")[0],(0,0))>2 else "no match"
                     if evidence == "marker":
                         self.marker_moves += 1
                     elif evidence == "terrain":
@@ -689,12 +746,12 @@ class Run:
                 and move.player != move.target and move.button == "none" else None
             )
             action = self.steer(move.duration) or move
-            source = "Qwen"
+            source = "Beacon tracking" if self.demo_controller else "Qwen"
             if (action.label() == "wait" and example and example[0] != "still|none"
                     and not self.outcomes.blocked(key, example[0])):
                 action = Decision("Similar demonstration", *example[0].split("|"), example[1])
                 source = "Learned"
-            if self.practice and self.coach and action.button=="none" and action.direction!="still":
+            if not self.demo_controller and self.practice and self.coach and action.button=="none" and action.direction!="still":
                 alternative=self.coach.alternative(key,action.direction+"|none",self.allowed.actions)
                 if alternative and not self.outcomes.blocked(key,alternative):
                     action=Decision("Repeated setbacks on proposed route",alternative.split("|")[0],"none","tap")
@@ -760,6 +817,8 @@ class Run:
         finally:
             self.timeline.deadline = None
             self.cancel_search.set()
+            if self.demo_controller and self.live:
+                self.tell(f"Beacon Run · {self.beacons} collected this session.")
             self.tell(f"Finished · {self.timeline.count} frames · {self.confirmed} confirmed views · "
                       f"{self.sent} input attempts · {self.marker_moves} matching marker moves · "
                       f"{self.terrain_shifts} matching terrain shifts · estimated reward {self.reward_total}")
@@ -784,6 +843,14 @@ class Run:
                     raise Stop("Game was not focused. Refresh and try again.")
             self.tell(f"Window verified · {memory.count} examples · {self.mode.title()}")
             if drive:
+                if self.demo_controller:
+                    if self.allowed.keys[:4] not in (("a","d","w","s"),("Left","Right","Up","Down")):
+                        raise Stop("Choose WASD or Arrows for Beacon Run.")
+                    self.tell("Beacon Run · Tracking blue player and gold beacon locally.")
+                    self.end = time.monotonic() + self.seconds
+                    self.timeline.deadline = self.end
+                    self.drive(None,memory)
+                    return
                 for attempt in range(3):
                     ready = task(warm)
                     while ready.empty():

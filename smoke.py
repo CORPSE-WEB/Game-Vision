@@ -55,5 +55,33 @@ sample()
 output=app.metrics.sample(Timeline(),"Ready",False)
 assert "Last test" in output and "RAM" in output
 print(output)
+# Only send test input inside the private virtual display from verify.sh.
+import os
+if os.environ.get("GV_TEST_DEMO")=="1":
+    with tempfile.TemporaryDirectory() as d,patch.object(storage,"DATA",Path(d)),patch.dict(os.environ,{"XDG_RUNTIME_DIR":d}):
+        app.open_demo()
+        try:
+            def until(fn,seconds):
+                end=time.monotonic()+seconds
+                while not fn() and time.monotonic()<end:
+                    root.update()
+                    time.sleep(.02)
+                assert fn(),app.log.get("1.0","end")
+            until(lambda:app.selected and app.selected.pid==app.demo.pid,4)
+            xid=app.selected.xid
+            app.start("autoplay")
+            subprocess.run(["xdotool","windowraise",str(xid),"windowfocus",str(xid)],check=True)
+            until(lambda:app.log.get("1.0","end").count("Beacon collected")>=2,10)
+            root.focus_force()
+            until(lambda:app.worker is None,4)
+            root.update()
+            log=app.log.get("1.0","end")
+            print(log[-640:])
+            assert "Game lost focus" in log and "· 0 input attempts ·" not in log
+            assert "Active gameplay unconfirmed" not in log and "· 0 matching marker moves" not in log
+        finally:
+            app.stop_run()
+            app.demo.terminate()
+            app.demo.wait(timeout=3)
 root.destroy()
 

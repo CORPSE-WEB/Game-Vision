@@ -33,3 +33,6 @@ Choose a game and open History in the Activity toolbar. Play now records local s
 * Voice listens locally for three seconds per click. Commands include stop, show performance, show history, show guide, show chat, read goal and read answer. Use Stop or F8 for emergencies. Enable spoken chat replies in History. Requires arecord, pocketsphinx, pocketsphinx-en-us and espeak-ng.
 * Chat adds navigator, researcher, trainer, critic and performance roles sharing the existing models. All agents passes excerpts of earlier answers to later specialists. History searches saved session notes and guide suggestions. YouTube comparisons depend on finding two distinct channels and usable evidence. Samples are sparse, creator credentials and tactics are unverified.
 * Startup retries model loading twice. Checkpoints survive interruptions and unfinished runs are marked interrupted on the next Play. Gameplay never resumes after a process crash without a new session.
+## Beacon Run
+
+Use Open demo game, then Play and focus Beacon Run. The built-in collection goal uses a local pixel tracker scoped to the demo process that this dashboard launched. It recognizes the blue player and gold diamond at rest and accepts WASD or arrow controls. Other windows and custom goals use the vision model. The Xvfb smoke test uses xdotool to verify actual collection and focus-loss stopping.
