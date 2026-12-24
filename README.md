@@ -21,7 +21,17 @@ Teach records demonstrations. Predict tests lessons without sending keys. Tips a
 
 Open Performance in the header during a session for Linux CPU, memory, AMD GPU, capture throughput and recent local inference timings. Screen → Share Wayland window opens a one-window desktop portal for observation with the local vision model. Use Stop to close sharing. Game input requires a verified X11 or XWayland window.
 
-Run ./verify.sh for the unit suite and Xvfb dashboard check. The reinstall script checks the existing data, runs verification and creates a local Git bundle before installation. If GitHub CLI is authenticated as CORPSE-WEB, it also tries a private source push. Use git bundle verify on a bundle and git clone <bundle> <new-directory> to recover the source in a fresh directory. Keep bundles and application data private.
+Run `./verify.sh` for offline unit tests and the Xvfb dashboard check. Reinstallation uses the existing desktop environment, checks learning data and keeps the five newest verified installer snapshots. Unknown or incomplete backup folders are left alone. Reinstall performs no Git operations. Run `./backup.sh` separately only when you intend to commit tracked changes, create a source bundle and push to the private repository.
+
+## Choosing local models
+
+The local configuration is `~/.local/share/game-vision/agents/config.json`. Its `models` object maps vision, strategy, coordinator, developer, coder and reviewer to installed Ollama tags. The app uses the configured model first and checks local availability. Gameplay never downloads weights. Vision requests disable thinking for Gemma 4. The selected model is shown at startup.
+
+Try `gemma4:e4b` for vision and review, `deepseek-r1:8b` for strategy, `gpt-oss:20b` for coordination and development, and `devstral:latest` for coding. Optional smaller vision alternatives include `moondream:latest` and `minicpm-v:latest`. Verify structured output and timing before relying on a different model.
+
+## Diagnosing movement
+
+Select Play for control. Preview observes only. In a playable scene, use Test step and focus the selected game to test a single right step without a model. When an input attempt is missing, check the log for expired decisions, changing views, Ollama errors and spectator or HUD warnings. A confirmed view and a sent key still need a visible response from the game.
 
 ## Training and review
 

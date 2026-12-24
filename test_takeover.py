@@ -3,6 +3,7 @@ import json
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from gamesight import autoplay, controls
+from gamesight.backend import vision
 
 
 class Takeover(unittest.TestCase):
@@ -12,7 +13,7 @@ class Takeover(unittest.TestCase):
         result.update(dict(hud="visible", card="absent") if fps else dict(controllable_player="visible"))
         result.update(fields)
         ai.chat.return_value.message.content = json.dumps(result)
-        with patch.object(autoplay, "fps_observation", return_value=b"hud"):
+        with patch.object(vision, "fps_observation", return_value=b"hud"):
             return autoplay.decide(ai, b"frame", controls.Mapping.preset("WASD"),
                                    "Counter-Strike 2" if fps else "Explore", False,
                                    "none", None, context=None)

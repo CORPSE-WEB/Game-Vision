@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 from typing import Any
 
@@ -41,9 +40,8 @@ def report(run: Any) -> None:
             ("json", json.dumps(values) + "\n"),
             ("prom", "".join(f"gamevision_last_{k} {v}\n" for k, v in values.items())),
         ):
-            with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as f:
+            with storage.atomic_file(folder / ("last-session." + ext)) as f:
                 f.write(body)
-            os.replace(f.name, folder / ("last-session." + ext))
     except (OSError, ValueError, AttributeError, TypeError) as exc:
         if callable(getattr(run, "tell", None)):
             run.tell("Session metrics unavailable · " + type(exc).__name__)

@@ -18,6 +18,19 @@ DEFAULTS = {
 }
 
 
+CANDIDATES = {
+    "vision": ("gemma4:e4b", "moondream:latest", "minicpm-v:latest"),
+    "coder": ("devstral:latest",),
+    "reviewer": ("gemma4:e4b",),
+}
+
+
+def vision_chat(ai, *, model, **kwargs):
+    if model.lower().startswith(("gemma4", "qwen3", "deepseek-r1")):
+        kwargs["think"] = False
+    return ai.chat(model=model, **kwargs)
+
+
 def config():
     path = ROOT / "config.json"
     cfg = json.loads(path.read_text()) if path.exists() else {}
@@ -34,7 +47,9 @@ def select(ai, role):
     default = DEFAULTS[role]
     preferred = config().get("models", {}).get(role, default)
     available = {m.model for m in ai.list().models}
-    for name in (preferred, default):
+    for name in dict.fromkeys((preferred, default, *CANDIDATES.get(role, ()))):
+        if ":" not in name:
+            name += ":latest"
         if name not in available or "cloud" in name.casefold():
             continue
         # The SDK's typed ShowResponse discards remote_host on some versions.

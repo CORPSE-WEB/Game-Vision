@@ -30,7 +30,6 @@ backup="$(mktemp -d "$PWD/upgrade-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 (cd "$backup" && sha256sum installed-and-learning.tar > SHA256SUMS)
 printf 'Verified backup in %s\n' "$backup"
 ./verify.sh
-if [[ -d .git ]]; then ./backup.sh; fi
 "$python" -B agent.py --install-only
 desktop-file-validate "$HOME/.local/share/applications/local-game-vision.desktop"
 (
@@ -40,4 +39,5 @@ desktop-file-validate "$HOME/.local/share/applications/local-game-vision.desktop
     "$python" -B -c 'import gamesight.autoplay, gamesight.continuous, gamesight.ui, gamesight.development'
     "$python" -B game_vision.py --help >/dev/null
 )
+"$python" -B -m gamesight.backend.maintenance
 printf '%s\n' 'Upgrade and data checks finished. Reopen Game Vision from Applications.'

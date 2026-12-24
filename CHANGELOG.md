@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Split vision review, progress tracking and UI widgets. Disable thinking for supported vision models.
+- Discover modules automatically during local installation and keep five verified snapshots. Reinstall no longer commits or pushes.
+
 - Extracted window controls and movement learning into frontend and backend packages with compatible imports.
 - Added SQLite indexes for recent sessions and replay clips, plus optional numeric session reports.
 - Added headless integration checks, coverage, development containers and a manually triggered release workflow.

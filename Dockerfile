@@ -17,7 +17,7 @@ USER player
 CMD ["python","agent.py","--help"]
 
 FROM deps AS dev
-RUN apt-get install -y --no-install-recommends xvfb xauth xdotool libsdl2-2.0-0 && rm -rf /var/lib/apt/lists/*
+RUN apt-get install -y --no-install-recommends xvfb xauth xdotool libsdl2-2.0-0 fonts-dejavu-core xfonts-base procps && rm -rf /var/lib/apt/lists/*
 COPY requirements-dev.txt .
 RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY --chown=player:player . .

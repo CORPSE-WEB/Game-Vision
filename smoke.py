@@ -1,3 +1,5 @@
+import faulthandler
+faulthandler.dump_traceback_later(60, exit=True)
 import tkinter as tk
 import time
 from gamesight.ui import Dashboard
@@ -155,3 +157,4 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             app.demo.wait(timeout=3)
 root.destroy()
 
+faulthandler.cancel_dump_traceback_later()

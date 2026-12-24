@@ -6,7 +6,7 @@ Use short-lived branches from main and open a pull request. Keep changes small. 
 
 - gamesight/frontend contains the window picker and control editor. gamesight/ui.py coordinates Tk and workers.
 - gamesight/backend contains movement examples and session metrics. gamesight/autoplay.py owns the control loop and gamesight/coach.py owns SQLite sessions.
-- The older picker, options and lessons import paths remain compatible. Add new modules to the explicit installer list in agent.py and verify the installed copy.
+- The older picker, options and lessons import paths remain compatible. The installer discovers Python modules recursively under gamesight. Keep experiments outside the package and verify the installed copy.
 - Keep input scoped to the selected game. Preserve release on stop and the F8 emergency path.
 
 ## Checks
@@ -28,4 +28,4 @@ The runtime image shows CLI help. The last command watches Python source changes
 
 ## Releases
 
-Pushes to main and pull requests run container builds, quality checks and a demo test. To publish, a maintainer runs the Game Vision workflow manually on main and selects release. The release job runs only after checks pass. Review the proposed commit history first. Automatic local backup commits are maintenance snapshots and do not request a version bump.
+Pushes to main and pull requests run container builds, quality checks and a demo test. To publish, a maintainer runs the Game Vision workflow manually on main and selects release. The release job runs only after checks pass. Review the proposed commit history first. Reinstalling never commits or pushes. Use backup.sh only for an explicit source backup and push.

@@ -12,13 +12,24 @@ from .observe import Stop
 DATA = Path.home() / ".local/share/game-vision"
 
 
-def atomic(path, data):
+@contextmanager
+def atomic_file(path, mode="w"):
+    """Publish completed files only, removing partial writes on failure."""
     path.parent.mkdir(exist_ok=True, parents=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+    temp = tempfile.NamedTemporaryFile(mode=mode, dir=path.parent, delete=False)
+    try:
+        with temp as stream:
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp.name, path)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+
+
+def atomic(path, data):
+    with atomic_file(path) as f:
         json.dump(data, f, indent=2, sort_keys=True, allow_nan=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(f.name, path)
 
 
 @contextmanager

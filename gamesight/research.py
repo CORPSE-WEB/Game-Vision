@@ -1,4 +1,5 @@
 """Read public guides and sample expert gameplay without sending local frames."""
+import logging
 import html
 import io
 import json
@@ -39,6 +40,10 @@ def plain(text):
     return " ".join(html.unescape(re.sub("<[^>]*>", " ", text)).split())
 
 
+def report_source_error(exc):
+    logging.getLogger(__name__).warning("Research source unavailable (%s)", type(exc).__name__)
+
+
 def guides(name, stop):
     app = next((i for n,i,_ in tips.catalog() if n.casefold()==name.casefold() and i.isdigit()), None)
     if app:
@@ -46,8 +51,8 @@ def guides(name, stop):
         try:
             data = json.loads(fetch(url))[app]["data"]
             yield url, plain(data["about_the_game"])[:1800]
-        except Exception:
-            pass
+        except Exception as exc:
+            report_source_error(exc)
         for query in ("controls", "progression"):
             if stop.is_set():
                 return
@@ -62,7 +67,8 @@ def guides(name, stop):
                     if text:
                         yield url, text[:2000]
                         break
-            except Exception:
+            except Exception as exc:
+                report_source_error(exc)
                 continue
     if not stop.is_set():
         url="https://en.wikipedia.org/wiki/"+quote(name.replace(" ","_"),safe="")
@@ -73,16 +79,16 @@ def guides(name, stop):
                 text=plain(section[1])
                 if text:
                     yield url,text[:2300]
-        except Exception:
-            pass
+        except Exception as exc:
+            report_source_error(exc)
     if not stop.is_set():
         url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + quote(name.replace(" ", "_"), safe="")
         try:
             summary = json.loads(fetch(url))["extract"]
             if re.search(r"\b(game|player|gameplay)\b", summary, re.I):
                 yield url, summary[:1000]
-        except Exception:
-            pass
+        except Exception as exc:
+            report_source_error(exc)
 
 
 def youtube(query, stop, flat=False):
@@ -323,13 +329,14 @@ def study(name, video, stop, tell, *, live=False):
             detail = title + " by " + str(info.get("channel")) + "\n" + (info.get("description") or "")[:900]
             try:
                 transcript = captions(info)
-            except Exception:
+            except Exception as exc:
+                report_source_error(exc)
                 transcript = ""
             batch = []
             try:
                 batch.extend(frames(info))
-            except Exception:
-                pass
+            except Exception as exc:
+                report_source_error(exc)
             if "keybinds" not in query and info.get("channel") and (batch or transcript):
                 gameplay_channels.add(info["channel"])
             images.extend(batch)
@@ -370,7 +377,7 @@ def study(name, video, stop, tell, *, live=False):
     schema = dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
     if stop.is_set():
         return {}
-    reply = ai.chat(model=models.select(ai,"vision"), format=schema, keep_alive="15m" if live else 0,
+    reply = models.vision_chat(ai,model=models.select(ai,"vision"), format=schema, keep_alive="15m" if live else 0,
                     messages=[dict(role="user",content=prompt,images=contact_sheet(images))],
                     options={"num_ctx":12288,"num_predict":1000,"temperature":0})
     result = parse(reply.message.content)

@@ -1,7 +1,6 @@
 """Per-game visual examples associated with mapped game actions."""
 
-import os
-import tempfile
+from ..storage import atomic_file
 from pathlib import Path
 
 import cv2
@@ -73,7 +72,7 @@ class Memory:
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
+        with atomic_file(self.path, "wb") as f:
             np.savez_compressed(
                 f,
                 features=self.x[: self.count],
@@ -82,7 +81,6 @@ class Memory:
                 version=1,
                 seen=self.seen,
             )
-        os.replace(f.name, self.path)
 
     def suggest(self, bgr):
         prediction = self.predict(bgr)

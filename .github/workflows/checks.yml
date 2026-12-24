@@ -28,7 +28,7 @@ jobs:
         with:
           name: coverage
           path: coverage.xml
-      - run: docker run --rm -e GV_TEST_DEMO=1 gv-dev xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" python smoke.py
+      - run: docker run --rm -e GV_TEST_DEMO=1 gv-dev xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" timeout 100 python -u smoke.py
   release:
     needs: checks
     if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
