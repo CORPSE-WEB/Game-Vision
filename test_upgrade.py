@@ -1,10 +1,51 @@
 import threading
 import unittest
+import json
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from gamesight import discussion, research, ui, autoplay
 
 
 class Upgrade(unittest.TestCase):
+    def test_claude_opt_in(self):
+        with patch.object(discussion,"claude_answer",return_value="ok") as cloud:
+            response=discussion.answer("Claude","where","recent","controls",threading.Event(),print)
+            self.assertIn("ok",response)
+            self.assertIn("recent",cloud.call_args.args[0])
+            self.assertNotIn("Claude",discussion.ROLES)
+
+    def test_installed_controls_and_movement_transfer(self):
+        from gamesight import storage
+        with tempfile.TemporaryDirectory() as folder, patch.object(storage,"DATA",Path(folder)):
+            path = Path(folder)/"profile.json"
+            bindings = dict(Left=["A"],Right=["D"],Up=["W"],Down=["S"],Jump=["Space"],
+                            Grapple=["E"],QuickHeal=["H"],QuickMount=["R"])
+            path.write_text(json.dumps({"Selected Profile":"Custom","Custom":{"Mouse And Keyboard":bindings}}))
+            layout=research.profile_layout(path)
+            self.assertEqual(layout.buttons["grapple"],("e",))
+            target=SimpleNamespace(slug="test")
+            original=research.Mapping.preset("WASD").memory(target)
+            original.add([0]*160,"right|jump")
+            original.add([0]*160,"still|interact")
+            original.save()
+            copied=layout.memory(target)
+            self.assertEqual(copied.count,1)
+            self.assertEqual(copied.moves[copied.y[0]],"right|jump")
+
+    def test_research_updates_play_without_rebinding(self):
+        state=SimpleNamespace(research_request=("Example",""),live=True,demo_controller=False,
+            first_person=False,cancel_search=threading.Event(),tell=lambda msg:None)
+        with patch.object(research,"study",return_value=dict(goal="Collect gems",skills=["Jump gaps"],frames=9)) as study:
+            autoplay.Run.start_study(state)
+            result=state.live_study.get(timeout=2)
+            state.live_study.put(result)
+            autoplay.Run.poll_study(state)
+            self.assertTrue(study.call_args.kwargs["live"])
+            self.assertIn("Collect gems",state.prompt_goal)
+            self.assertIn("Jump gaps",state.guide_notes)
+
     def test_hours(self):
         for n in (1,2,4):
             self.assertEqual(ui.play_seconds(f"{n} hour"+("s" if n>1 else "")),3600*n)

@@ -646,7 +646,7 @@ class Dashboard:
             title("Game research")
             field("Public game name", self.game_name)
             field("Expert YouTube video ID · optional", self.video)
-            auto = tk.Checkbutton(p, text="Search on selection for new recognized games",
+            auto = tk.Checkbutton(p, text="Research on selection and during Play",
                 variable=self.research_auto, bg=PANEL, fg=TEXT, selectcolor=WELL)
             auto.pack(anchor="w")
             self.control.append(auto)
@@ -688,7 +688,7 @@ class Dashboard:
             helptext("Sends public game name or video ID to Steam, Wikipedia and YouTube. Verify the title, player and controls. Notes are saved locally.")
         elif page == "Chat":
             title("Ask the team")
-            helptext("Auto routes to one specialist. All agents compares replies and presents the coordinator’s pick first. Local history is shared across roles.")
+            helptext("Auto and All agents use local models. Selecting Claude sends your question, recent chat and game notes to Anthropic. Sign in with claude auth login.")
             chooser=ttk.Combobox(p,values=discussion.OPTIONS,textvariable=self.route,state="readonly")
             chooser.pack(fill="x")
             self.control.append(chooser)
@@ -868,6 +868,7 @@ class Dashboard:
         if mode=="research" and public:
             self.pending_guide=(self.selected,public)
         video = self.video.get().strip()
+        live_study = self.research_auto.get() and mode == "autoplay" and bool(public)
         route, question, key = self.route.get(), self.question.get().strip(), self.chat_key()
         history = self.chat_log.get(key,"")
         if mode == "chat":
@@ -978,11 +979,13 @@ class Dashboard:
                                        background=background)
                             if custom in ("play","preview"):
                                 game.prompt_goal = (public + " · " if public else "") + args[3]
-                                game.guide_notes = lesson
+                                game.guide_notes = research.play_notes(guide)
                                 game.record,game.practice,game.reflex=record,practice,reflex
                             game.capture_fps=fps
                             game.learn_manual=auto_learning
                             game.demo_controller=demo
+                            if live_study and not demo:
+                                game.research_request = (public, video)
                             if demo and background:
                                 game.demo_pipe=self.demo.stdin
                             game.run()

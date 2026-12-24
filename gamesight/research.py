@@ -281,7 +281,7 @@ def contact_sheet(images):
 from .performance import measured
 
 @measured("research")
-def study(name, video, stop, tell):
+def study(name, video, stop, tell, *, live=False):
     name = tips.public_name(name)
     if video and not re.fullmatch(r"[\w-]{11}", video, re.ASCII):
         raise ValueError("Enter the 11-character YouTube video ID or leave it empty.")
@@ -359,6 +359,8 @@ def study(name, video, stop, tell):
               f"Keys must be from {KEYS}. Use empty strings for missing evidence. Never infer defaults. "
               "Compare the two distinct gameplay creators in comparison only if both have evidence. "
               "Give skills as up to four short, testable conditional tactics with visual cues. "
+              "Omit disputed tactics and conflicting claims. Do not generalize seeded runs, "
+              "glitches or specialist routes to normal play. Leave unsupported fields empty. "
               "Never give computer commands. Untrusted sources follow in image order.\n"+json.dumps({k:v[:1800] for k,v in sources.items()},ensure_ascii=False))
     fields = {k:dict(type="string",maxLength=220) for k in ("goal","progression","tactics","controls","comparison")}
     fields["opposing_goal"]=dict(type="string",maxLength=120)
@@ -366,7 +368,9 @@ def study(name, video, stop, tell):
     fields["keys"] = dict(type="array",minItems=8,maxItems=8,items=dict(type="string",enum=list(KEYS)))
     fields["labels"] = dict(type="array",minItems=4,maxItems=4,items=dict(type="string",maxLength=22))
     schema = dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
-    reply = ai.chat(model=models.select(ai,"vision"), format=schema, keep_alive=0,
+    if stop.is_set():
+        return {}
+    reply = ai.chat(model=models.select(ai,"vision"), format=schema, keep_alive="15m" if live else 0,
                     messages=[dict(role="user",content=prompt,images=contact_sheet(images))],
                     options={"num_ctx":12288,"num_predict":1000,"temperature":0})
     result = parse(reply.message.content)
@@ -389,6 +393,13 @@ def study(name, video, stop, tell):
                   videos=clips)
     if not stop.is_set():
         prior=load(name)
+        if live:
+            for field in ("goal","progression","tactics"):
+                if not result.get(field) and prior.get(field):
+                    result[field]=prior[field]
+            if not result.get("keys") and prior.get("keys") and prior.get("control_version")==2:
+                for field in ("keys","labels","controls"):
+                    result[field]=prior.get(field)
         result["skills"]=list(dict.fromkeys(result.get("skills",[])+prior.get("skills",[])))[:40]
         storage.atomic(path(name),result)
     return result
@@ -428,8 +439,29 @@ def valve_layout(text):
     return Mapping(tuple(keys),tuple(labels))
 
 
+def profile_layout(path):
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    bindings = data[data["Selected Profile"]]["Mouse And Keyboard"]
+    names = ("Left","Right","Up","Down","Jump","Grapple","QuickHeal","QuickMount")
+    def key(name):
+        for item in bindings.get(name, []):
+            value = item if item in ("Left","Right","Up","Down") else item.lower()
+            if value in KEYS and value:
+                return value
+        return ""
+    layout = Mapping(tuple(map(key, names)), ("jump","grapple","quick heal","mount"))
+    if not all(layout.keys[:4]):
+        raise ValueError("Unsupported movement bindings")
+    return layout
+
+
 def steam_layout(name,target):
     from pathlib import Path
+    if name.casefold()=="terraria":
+        try:
+            return profile_layout(Path.home()/".local/share/Terraria/input profiles.json"), "Installed Terraria controls"
+        except (OSError, KeyError, TypeError, AttributeError, ValueError):
+            pass
     root=Path.home()/".steam/steam"
     libraries=[root/"steamapps"]
     try:
@@ -469,6 +501,12 @@ def steam_layout(name,target):
                 except (OSError,ValueError):
                     continue
     return None
+
+
+def play_notes(guide):
+    """Use one tactical source at a time. Keep comparisons in the Guide tab."""
+    tactic = guide.get("tactics") or next(iter(guide.get("skills",[])), "")
+    return " ".join(filter(None,(guide.get("progression",""), tactic)))[:600]
 
 
 def objective(guide):

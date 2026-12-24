@@ -534,6 +534,7 @@ class Run:
         self.searching = None
         self.cooldown = 0.0
         self.cancel_search = threading.Event()
+        self.research_request = self.live_study = None
         self.advice = ""
         self.last_observation = ""
         self.last_move = None
@@ -705,7 +706,42 @@ class Run:
         self.tell(f"Asking local DeepSeek for {topic} tips for {self.game}…")
         self.searching = task(tips.search, self.game, topic, self.cancel_search)
 
+    def start_study(self):
+        from . import research
+        if self.research_request and self.live and not self.demo_controller:
+            name, video = self.research_request
+            self.tell(f"Live research · {name} · checking controls and expert videos")
+            def study():
+                return research.study(name, video, self.cancel_search,
+                    lambda msg: None if self.cancel_search.is_set() else self.tell(msg), live=True)
+            self.live_study = task(study)
+
+    def poll_study(self):
+        from . import research
+        if self.live_study is None or self.live_study.empty():
+            return
+        pending, self.live_study = self.live_study, None
+        try:
+            guide = pop(pending)
+            if not guide or self.cancel_search.is_set():
+                return
+            name = self.research_request[0]
+            self.guide_notes = research.play_notes(guide) or getattr(self,"guide_notes","")
+            goal = research.objective(guide)
+            if goal:
+                self.prompt_goal = ("Counter-Strike 2" if self.first_person else name)+" · "+goal
+                self.tell("Research objective · "+goal)
+            self.tell(f"Research ready · {guide.get('frames',0)} YouTube preview frames analyzed")
+            if self.guide_notes:
+                self.tell("Live guide · "+self.guide_notes[:240])
+            if guide.get("keys"):
+                self.tell("Guide controls · "+str(guide.get("controls",""))[:160]+
+                          " · Current bindings stay fixed until next Play.")
+        except Exception as exc:
+            self.tell("Live research unavailable · "+str(exc)[:140])
+
     def poll_tips(self):
+        self.poll_study()
         if self.searching is None or self.searching.empty():
             return
         try:
@@ -812,6 +848,7 @@ class Run:
         self.manual_memory=memory
         self.manual_ai=ai
         self.manual_model=model
+        self.start_study()
         self.inference = None
         while True:
             try:

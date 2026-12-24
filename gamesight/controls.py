@@ -208,9 +208,19 @@ class Mapping:
 
     def memory(self, target):
         stamp = identity(target.slug, self.profile, self.keys, self.labels)
-        return Memory(
+        memory = Memory(
             stamp, directory=storage.DATA / "games", moves=tuple(self.actions)
         )
+        # Copy only equivalent movement lessons into a new verified profile.
+        base = Mapping.preset("WASD")
+        if (not memory.path.exists() and not self.profile and self != base
+                and self.keys[:5] == base.keys[:5] and self.labels[0] == "jump"):
+            old = base.memory(target)
+            for i in range(old.count):
+                action = old.moves[old.y[i]]
+                if action in self.actions and action.split("|")[1] in ("none","jump"):
+                    memory.add(old.x[i],action,old.holds[i])
+        return memory
 
     @property
     def summary(self):
