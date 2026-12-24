@@ -135,6 +135,11 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             subprocess.run(["xdotool","key","F8"],check=True)
             until(lambda:app.worker is None,4)
             print("Manual pause, automatic resume, collection and F8 verified")
+            app.start("step")
+            subprocess.run(["xdotool","windowfocus",str(xid)],check=True)
+            until(lambda:app.worker is None,5)
+            assert "Sent d for one step" in app.log.get("1.0","end"),app.log.get("1.0","end")
+            print("Foreground test step verified")
             if os.environ.get("GV_FULL_RUN")=="1":
                 app.length.set("30 sec")
                 app.start("autoplay")

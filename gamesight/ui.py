@@ -579,9 +579,10 @@ class Dashboard:
             ).pack(fill="x", pady=(0, 4))
             bar = row()
             action(bar, "Preview", "preview")
+            action(bar, "Test step", "step")
             action(bar, "Play", "autoplay", True)
             helptext(
-                "Online play where bots are allowed. Use Guide for research. F7 tips · F8 stop."
+                "Test step sends one right step after focus. Use in gameplay only. F8 stops."
             )
         else:
             heading("Live game keys")
@@ -841,6 +842,7 @@ class Dashboard:
             return
         custom = {
             "autoplay": "play",
+            "step": "step",
             "preview": "preview",
             "learn": "teach",
             "predict": "predict",
@@ -884,6 +886,7 @@ class Dashboard:
         self.state.set(
             {
                 "autoplay": "Playing · F8 stops",
+                "step": "Testing right step · F8 cancels",
                 "preview": "Previewing",
                 "learn": "Teaching",
                 "predict": "Predicting",

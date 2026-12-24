@@ -8,7 +8,7 @@ from gamesight import autoplay, controls
 class Takeover(unittest.TestCase):
     def retry(self, fps=False, **fields):
         ai = Mock()
-        result = dict(view="playing", move="right")
+        result = dict(view="playing", move="right", spectator_cue="none")
         result.update(dict(hud="visible", card="absent") if fps else dict(controllable_player="visible"))
         result.update(fields)
         ai.chat.return_value.message.content = json.dumps(result)
@@ -25,7 +25,8 @@ class Takeover(unittest.TestCase):
     def test_retry_blocks_invalid_or_inactive_views(self):
         for fields in [dict(view="menu"), dict(view="spectator"), dict(move="click"),
                        dict(controllable_player="missing"), dict(fps=True, card="present"),
-                       dict(fps=True, hud="missing"), dict(fps=True, view="frozen")]:
+                       dict(fps=True, hud="missing"), dict(fps=True, view="frozen"),
+                       dict(spectator_cue="camera_controls")]:
             with self.subTest(fields=fields), self.assertRaises(autoplay.GameplayUncertain):
                 self.retry(**fields)
 
