@@ -52,7 +52,7 @@ def ask(role, prompt, *, brief=False, cancel=None):
                 {"role": "system", "content": ROLES[role]},
                 {"role": "user", "content": prompt},
             ],
-            think=False if brief and model.startswith("deepseek-r1") else None,
+            think=False if brief and model.startswith(("deepseek-r1","gemma4")) else None,
             keep_alive=0,
             options={"num_ctx": 8192 if brief else 16384,
                      "num_predict": 850 if brief else 4096, "temperature": 0.2},

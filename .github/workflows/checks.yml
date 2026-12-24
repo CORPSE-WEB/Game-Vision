@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - run: docker build --target runtime -t gv-runtime .
@@ -28,16 +28,34 @@ jobs:
         with:
           name: coverage
           path: coverage.xml
-      - run: docker run --rm -e GV_TEST_DEMO=1 gv-dev xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" timeout 100 python -u smoke.py
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth xdotool python3-tk fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - name: Exercise Tk and keyboard delivery inside Xvfb
+        timeout-minutes: 3
+        env:
+          GV_TEST_DEMO: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          OPENCV_FOR_THREADS_NUM: "2"
+        run: timeout -k 5 100 xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" python -u smoke.py
   release:
-    needs: checks
+    needs: [checks, desktop]
     if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency: release-main
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false

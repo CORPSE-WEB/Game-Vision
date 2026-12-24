@@ -27,7 +27,7 @@ Run `./verify.sh` for offline unit tests and the Xvfb dashboard check. Reinstall
 
 The local configuration is `~/.local/share/game-vision/agents/config.json`. Its `models` object maps vision, strategy, coordinator, developer, coder and reviewer to installed Ollama tags. The app uses the configured model first and checks local availability. Gameplay never downloads weights. Vision requests disable thinking for Gemma 4. The selected model is shown at startup.
 
-Try `gemma4:e4b` for vision and review, `deepseek-r1:8b` for strategy, `gpt-oss:20b` for coordination and development, and `devstral:latest` for coding. Optional smaller vision alternatives include `moondream:latest` and `minicpm-v:latest`. Verify structured output and timing before relying on a different model.
+The default profile uses `gemma4:e4b` for vision and review, `deepseek-r1:8b` for strategy, `gpt-oss:20b` for coordination and development, and `devstral:latest` for coding. Optional smaller vision alternatives include `moondream:latest` and `minicpm-v:latest`. Verify structured output and timing before relying on a different model. Existing selections are preserved on reinstall. Run `python -m gamesight.models --use-defaults` to verify the full set and apply these roles. The initial configuration is saved beside config.json as config.before-gemma.json.
 
 ## Diagnosing movement
 
