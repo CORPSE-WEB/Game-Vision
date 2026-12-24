@@ -161,6 +161,8 @@ class Run:
         self.wait_count = 0
         self.tell, self.stop, self.timeline = tell, stop, timeline
         self.live = mode in ("play", "step")
+        self.slow_decisions = 0
+        self.observer = None
         self.manual_memory = None
         self.learn_manual = True
         self.manual_ai = None
@@ -491,6 +493,8 @@ class Run:
         self.manual_memory=memory
         self.manual_ai=ai
         self.manual_model=model
+        from .backend.lab import open_observer
+        self.observer=open_observer(self)
         self.start_study()
         self.inference = None
         while True:
@@ -500,6 +504,7 @@ class Run:
                 self.yield_controls(cause)
 
     def yield_controls(self,cause=None):
+        prior_action=self.last_move
         self.win.release()
         self.track = self.last_scene = self.last_move = None
         self.previous = "none"
@@ -536,6 +541,8 @@ class Run:
                                 self.tell("Could not verify demonstration · "+str(exc)[:100])
                         if verified:
                             count=samples.commit(self.manual_memory,time.monotonic())
+                            if count and prior_action and prior_action != samples.rows[0][1]:
+                                self.tell(f"Takeover · AI {prior_action} · demonstrated {samples.rows[0][1]}")
                             self.tell(f"Learned {count} manual examples · {self.manual_memory.count} available")
                         else:
                             self.tell("Skipped demonstration · gameplay was not confirmed.")
@@ -579,8 +586,11 @@ class Run:
         if example and example[0] not in self.allowed.actions:
             example = None
         context = self.context(key)
+        if self.observer:
+            context += self.observer.hints(capture)
         image = capture.jpg
-        retry = self.retries % 3 or self.wait_count % 3 == 2
+        retry = self.retries % 3 or self.wait_count % 3 == 2 or self.slow_decisions > 0
+        self.slow_decisions = max(0,self.slow_decisions-1)
         direction = example[0].split("|")[0] if example else None
         learned = (
             example and not self.first_person and
@@ -638,6 +648,8 @@ class Run:
             (move.x, move.y) if move.button == "click" else None,
         ):
             age=time.monotonic()-capture.start
+            if age >= MAX_AGE:
+                self.slow_decisions=2
             reason = "Capture interrupted" if interrupted else (
                 "Decision expired" if age >= MAX_AGE else "Scene changed")
             raise TransientView(f"{reason} ({age:.1f}s).")
@@ -805,6 +817,8 @@ class Run:
         finally:
             self.timeline.deadline = None
             self.cancel_search.set()
+            if self.observer:
+                self.observer.close()
             if self.live and not self.sent and self.last_pause:
                 self.tell("No input attempted · Last reason · " + self.last_pause)
             if self.demo_controller and self.live:

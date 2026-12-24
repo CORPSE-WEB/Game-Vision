@@ -37,6 +37,33 @@ class Memory:
         self.y = np.empty(LIMIT, np.uint8)
         self.holds = np.zeros(LIMIT, np.uint8)
         self.count = self.seen = 0
+        self.policy = None
+        checkpoint = self.path.parent.parent / "policies" / self.path.name
+        if checkpoint.is_file():
+            try:
+                with np.load(checkpoint, allow_pickle=False) as saved:
+                    if float(saved["score"]) >= 0.6:
+                        self.policy = tuple(
+                            saved[k] for k in ("a", "b", "c", "d", "labels")
+                        )
+                if self.policy is not None:
+                    a, b, c, d, labels = self.policy
+                    if (
+                        a.shape != (SIZE, 48)
+                        or b.shape != (48,)
+                        or c.shape != (48, len(d))
+                        or len(d) != (1 if len(labels) == 2 else len(labels))
+                        or not len(d)
+                        or not all(np.isfinite(v).all() for v in self.policy)
+                    ):
+                        raise ValueError("Invalid policy shape")
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                self.policy = None
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "Skipping unusable movement model: %s", type(exc).__name__
+                )
         if self.path.exists():
             with np.load(self.path, allow_pickle=False) as db:
                 x, y, seen = db["features"], db["actions"], int(db["seen"].item())
@@ -104,6 +131,27 @@ class Memory:
             for direction in ("left", "right", "up", "down"):
                 if choices == {direction + "|none", direction + "|jump"}:
                     return direction + "|none", "step"
+            if self.policy is not None:
+                a, b, c, d, labels = self.policy
+                scores = (
+                    np.maximum(0, (sample.astype(np.float32) / 255) @ a + b) @ c + d
+                )
+                prob = (
+                    1 / (1 + np.exp(-np.clip(scores, -60, 60)))
+                    if len(scores) == 1
+                    else np.exp(scores - scores.max())
+                )
+                if len(prob) == 1:
+                    prob = np.array([1 - prob[0], prob[0]])
+                move = int(labels[prob.argmax()])
+                if (
+                    0 <= move < len(self.moves)
+                    and prob.max() / prob.sum() >= 0.85
+                    and np.count_nonzero(self.y[idx] == move) >= 2
+                    and self.moves[move]
+                    in ("left|none", "right|none", "up|none", "down|none")
+                ):
+                    return self.moves[move], "step"
             return None
         ticks = int(np.median(self.holds[idx][self.y[idx] == best]))
         return self.moves[best], ("tap", "step", "hold")[ticks]

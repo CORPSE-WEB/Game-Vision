@@ -122,6 +122,10 @@ class Dashboard:
             header, "■   Stop", self.stop_run, "#983d52", width=10, state="disabled"
         )
         self.cancel.pack(side="right")
+        from .frontend.lab import open_lab
+        from .backend.lab import ROOT
+        self.lab_enabled=tk.BooleanVar(value=(ROOT/"vision/bin/python").is_file())
+        button(header,"Lab",lambda:open_lab(self)).pack(side="right")
         button(header,"Performance",self.performance).pack(side="right",padx=8)
         label(header, size=11, color=MINT, bold=True, textvariable=self.state).pack(
             side="right", padx=18
@@ -834,6 +838,7 @@ class Dashboard:
         auto_tips = self.auto_tips.get()
         background = self.background.get()
         auto_learning = self.auto_learning.get()
+        lab_enabled=self.lab_enabled.get()
         demo = bool(custom in ("play","preview") and self.demo is not None
                     and self.demo.poll() is None and self.selected.pid==self.demo.pid
                     and self.selected.title=="Beacon Run" and self.objective.get()==DEMO_GOAL)
@@ -904,6 +909,7 @@ class Dashboard:
                                 game.record,game.practice,game.reflex=record,practice,reflex
                             game.capture_fps=fps
                             game.learn_manual=auto_learning
+                            game.lab_enabled=lab_enabled
                             game.demo_controller=demo
                             if live_study and not demo:
                                 game.research_request = (public, video)
@@ -990,6 +996,13 @@ class Dashboard:
         with im:
             im.thumbnail((max(80,self.view.winfo_width()),max(50,self.view.winfo_height())),
                          Image.Resampling.BILINEAR)
+            stamp, boxes=getattr(self.timeline,"lab_overlay",(0,[]))
+            if live and boxes and time.monotonic()-stamp<2.5:
+                from PIL import ImageDraw
+                pen=ImageDraw.Draw(im)
+                for name,x,y,u,v in boxes:
+                    pen.rectangle((x*im.width,y*im.height,u*im.width,v*im.height),outline=MINT,width=2)
+                    pen.text((x*im.width,max(0,y*im.height-13)),name,fill=MINT)
             photo=getattr(self.view,"image",None)
             if live and photo and (photo.width(),photo.height())==im.size:
                 photo.paste(im)

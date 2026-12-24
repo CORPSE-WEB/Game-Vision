@@ -10,6 +10,11 @@ from gamesight.frames import Timeline
 
 root = tk.Tk()
 app = Dashboard(root,None)
+from gamesight.frontend.lab import open_lab
+open_lab(app)
+root.update()
+assert app.lab_window.winfo_ismapped()
+app.lab_window.destroy()
 for tab in app.tabs:
     tab.invoke()
     root.update()

@@ -45,6 +45,26 @@ def client(timeout=60):
     )
 
 
+def supports(ai, name, role):
+    if "cloud" in name.casefold():
+        return False
+    # The SDK's typed ShowResponse discards remote_host on some versions.
+    response = httpx.post(
+        HOST + "/api/show",
+        json={"model": name},
+        timeout=10,
+        trust_env=False,
+        follow_redirects=False,
+    )
+    response.raise_for_status()
+    info = response.json()
+    if info.get("remote_host") or info.get("remote_model"):
+        return False
+    if role == "vision" and "vision" not in (info.get("capabilities") or ["vision"]):
+        return False
+    return True
+
+
 def select(ai, role):
     default = DEFAULTS[role]
     preferred = config().get("models", {}).get(role, default)
@@ -54,21 +74,7 @@ def select(ai, role):
             name += ":latest"
         if name not in available or "cloud" in name.casefold():
             continue
-        # The SDK's typed ShowResponse discards remote_host on some versions.
-        response = httpx.post(
-            HOST + "/api/show",
-            json={"model": name},
-            timeout=10,
-            trust_env=False,
-            follow_redirects=False,
-        )
-        response.raise_for_status()
-        info = response.json()
-        if info.get("remote_host") or info.get("remote_model"):
-            continue
-        if role == "vision" and "vision" not in (
-            info.get("capabilities") or ["vision"]
-        ):
+        if not supports(ai, name, role):
             continue
         return name
     raise RuntimeError(

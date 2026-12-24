@@ -80,6 +80,22 @@ def response(before, after, move, player=None, scrolling=False):
         return "no match"
     if not scrolling or not dx:
         return None
+    # Estimate consensus motion across separate regions before phase correlation.
+    if before.gray.shape == after.gray.shape and before.gray.shape == (63,112):
+        roi=before.gray[21:59]
+        points=cv2.goodFeaturesToTrack(roi,60,.025,4)
+        if points is not None and len(points)>=12:
+            moved,ok,err=cv2.calcOpticalFlowPyrLK(roi,after.gray[21:59],points,None,winSize=(13,13),maxLevel=2)
+            if moved is not None:
+                keep=(ok[:,0]==1)&(err[:,0]<10)
+                offsets=(moved-points)[keep,0,:]
+                if len(offsets)>=12:
+                    median=np.median(offsets,axis=0)
+                    agree=np.linalg.norm(offsets-median,axis=1)<.7
+                    locations=points[keep,0,0][agree]
+                    if (agree.mean()>.8 and np.count_nonzero(locations<42)>=4
+                            and np.count_nonzero(locations>70)>=4 and median[0]*dx<-.9):
+                        return "terrain"
     # A scrolling camera normally shifts terrain opposite to travel.
     # Exclude the upper HUD and demand agreement in two separate ground patches.
     estimates = []
