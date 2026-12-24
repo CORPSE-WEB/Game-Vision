@@ -15,6 +15,8 @@ def connect():
         visits INTEGER, PRIMARY KEY(profile,scene,action));
     CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, session INTEGER,
         step INTEGER, event TEXT, detail TEXT, jpg BLOB);
+    CREATE INDEX IF NOT EXISTS recent_games ON sessions(game, id DESC);
+    CREATE INDEX IF NOT EXISTS session_clips ON clips(session, id);
     """)
     return db
 
@@ -81,6 +83,8 @@ class Coach:
                         (status,run.sent,self.good,self.bad,run.reward_total,notes,self.id))
         self.db.commit()
         if status!="Running":
+            from .backend.metrics import report
+            report(run)
             self.db.close()
 
 def history(slug):

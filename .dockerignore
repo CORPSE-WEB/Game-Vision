@@ -1,0 +1,15 @@
+**
+!agent.py
+!gamesight/
+!gamesight/*.py
+!gamesight/frontend/
+!gamesight/frontend/*.py
+!gamesight/backend/
+!gamesight/backend/*.py
+!requirements*.txt
+!pyproject.toml
+!quality.sh
+!test_*.py
+!smoke.py
+!LICENSE
+!verify_gameplay.py

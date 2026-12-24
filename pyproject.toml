@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+python_files = ["test_*.py"]
+norecursedirs = [".*", "backups", "upgrade-*", "evidence", "repaired-install", "venv", "releases"]
+[tool.black]
+target-version = ["py313"]
+[tool.mypy]
+ignore_missing_imports = true
+follow_imports = "silent"
+[tool.coverage.run]
+source = ["gamesight"]
+[tool.semantic_release]
+allow_zero_version = true

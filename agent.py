@@ -300,6 +300,8 @@ if __name__=="__main__":
         return tag + "\n" + code
 
     sources = [
+        "frontend/__init__", "frontend/picker", "frontend/options",
+        "backend/__init__", "backend/lessons", "backend/metrics",
         "__init__",
         "frames",
         "observe",
@@ -331,7 +333,7 @@ if __name__=="__main__":
         "voice",
     ]
     package = AGENT / "gamesight"
-    if package.is_symlink():
+    if any(p.is_symlink() for p in (package, package/"frontend", package/"backend")):
         raise Halt(f"Kept existing link {package}.")
     files = [
         (package / (src + ".py"), managed(folder / "gamesight" / (src + ".py")))

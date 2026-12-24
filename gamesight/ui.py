@@ -23,8 +23,8 @@ from .emergency import monitor
 from .controls import PRESETS, SLOTS, Mapping, windows
 from .frames import Timeline
 from .observe import Stop
-from .options import edit
-from .picker import pick_window
+from .frontend.options import edit
+from .frontend.picker import pick_window
 
 BG, PANEL, CARD, WELL = "#10151e", "#192231", "#273649", "#0b1018"
 TEXT, MUTED, MINT, FAINT = "#edf2fa", "#a9bbd3", "#76e1b7", "#7891ab"

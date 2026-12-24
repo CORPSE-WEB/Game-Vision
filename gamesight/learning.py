@@ -5,7 +5,7 @@ from collections import deque
 
 import cv2
 
-from .lessons import features
+from .backend.lessons import features
 from .storage import atomic
 
 

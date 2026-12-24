@@ -233,8 +233,8 @@ class Tests(unittest.TestCase):
             entry = root / ".local/share/applications/local-game-vision.desktop"
             self.assertIn("game_vision.py", entry.read_text())
             source = Path(agent.__file__).parent / "gamesight"
-            for src in source.glob("*.py"):
-                installed = agent.AGENT / "gamesight" / src.name
+            for src in source.rglob("*.py"):
+                installed = agent.AGENT / "gamesight" / src.relative_to(source)
                 self.assertTrue(installed.is_file(), src.name)
                 self.assertIn(src.read_text(), installed.read_text())
             self.assertIn(

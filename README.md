@@ -1,6 +1,6 @@
 # Game Vision
 
-Launch Game Vision from Applications or run ./agent.py in this folder. Reopen the application after upgrades. Use ./reinstall-game-vision.sh with the existing ~/local-ai-agent/venv to back up the desktop installation and learning data, run tests and install.
+Launch Game Vision from Applications or run `python agent.py` in the development environment. Reopen the application after upgrades. Use ./reinstall-game-vision.sh with the existing ~/local-ai-agent/venv to back up the desktop installation and learning data, run tests and install.
 
 ## Select and research
 
@@ -45,3 +45,30 @@ Screen → Play and OBS capture target adjusts preview sampling (15, 30 or 60 FP
 Enable learning under Agents and focus the selected game. Hold mapped movement keys to demonstrate a route. After release, Game Vision checks the first and last sampled views for gameplay before saving examples. It ignores unfocused windows and does not learn mouse trajectories. F8 stops the run.
 
 For CS2, spawn as your own player in Practice with bots. Close the buy menu and scoreboard and wait for the round to start. A spectator nameplate, including a BOT card, blocks movement. Slow or stale vision results can still delay input.
+
+## Development setup
+
+On Debian or Ubuntu install Python 3.13 or 3.14, python3-venv, python3-tk, SDL2, xvfb, xauth and xdotool. Use a desktop session with X11 or XWayland for local control. Run the following in the checkout.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+./quality.sh
+GV_TEST_DEMO=1 xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" python smoke.py
+python agent.py --help
+```
+
+For runtime dependencies only, install requirements.txt. The local model service uses 127.0.0.1 on port 11434. Gameplay needs an installed vision model. Public video research needs yt-dlp. OBS observation, Steam and Claude are optional. See [Contributing](CONTRIBUTING.md), [Changes](CHANGELOG.md) and the [MIT license](LICENSE).
+
+## Interfaces and privacy
+
+The desktop, CLI and local SQLite databases are the application interfaces. Run `python agent.py --help` for modes. Start with Preview and test against Beacon Run. There is no inbound HTTP API. Keep .env files, OBS credentials, Steam accounts and Claude sign-ins outside Git. GitHub Actions uses its repository token for the manual release job. Put future deployment credentials in GitHub Actions Secrets and restrict access to the job that needs them.
+
+With Guide research enabled, Play starts a background lookup for the public game name. Research samples YouTube preview frames and captions. New guidance can inform the current session. Keyboard binding changes take effect on the next run. Supported installed controls include the active Terraria input profile. Chat → Claude sends your question, recent conversation and game context to Anthropic through the signed-in Claude CLI. Auto and All agents use local models.
+
+## Session diagnostics
+
+Set GV_METRICS=1 in the environment or copy .env.example to .env beside agent.py and enable it. Reading the file requires python-dotenv. The installed launcher uses ~/local-ai-agent/.env. Environment settings take precedence. With reporting enabled, each completed Play session replaces last-session.json and last-session.prom in ~/.local/share/game-vision. They contain numeric counters and a timestamp. No collector or network port is started. A local Prometheus textfile collector can read the .prom file with appropriate file permissions.
+
+Compare confirmed_views, input_attempts, marker_moves and terrain_shifts to distinguish gameplay recognition problems from unconfirmed input. Pixel changes alone do not prove the game accepted an action.

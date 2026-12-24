@@ -1,0 +1,46 @@
+name: Game Vision
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a semantic release after checks
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build --target runtime -t gv-runtime .
+      - run: docker run --rm gv-runtime
+      - run: docker build --target dev -t gv-dev .
+      - run: docker run --name quality gv-dev ./quality.sh
+      - run: docker cp quality:/app/coverage.xml .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+      - run: docker run --rm -e GV_TEST_DEMO=1 gv-dev xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" python smoke.py
+  release:
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: release-main
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: python-semantic-release/python-semantic-release@v10
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}

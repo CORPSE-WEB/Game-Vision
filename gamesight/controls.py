@@ -15,7 +15,7 @@ from Xlib.ext import res, xtest
 from Xlib.protocol import event
 
 from . import storage
-from .lessons import Memory
+from .backend.lessons import Memory
 from .observe import FocusAway, ManualInput, Stop, Window
 from .storage import atomic
 
