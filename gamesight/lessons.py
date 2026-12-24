@@ -101,6 +101,11 @@ class Memory:
         )
         best = int(votes.argmax())
         if votes[best] / votes.sum() < 0.6:
+            # Preserve unanimous movement when only the jump timing differs.
+            choices = {self.moves[i] for i in self.y[idx]}
+            for direction in ("left", "right", "up", "down"):
+                if choices == {direction + "|none", direction + "|jump"}:
+                    return direction + "|none", "step"
             return None
         ticks = int(np.median(self.holds[idx][self.y[idx] == best]))
         return self.moves[best], ("tap", "step", "hold")[ticks]

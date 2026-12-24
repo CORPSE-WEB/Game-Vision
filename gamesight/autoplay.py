@@ -415,6 +415,12 @@ def confirm_demo(ai,model,first,last,first_person):
     return json.loads(result.message.content).get("active") is True
 
 
+def verified_step(ai, model, first, last, direction):
+    if not confirm_demo(ai, model, first, last, False):
+        raise GameplayUncertain("Learned step paused · current gameplay not confirmed")
+    return Decision("Matched manual movement", direction, "none", "step")
+
+
 def task(fn, *args):
     result = queue.Queue(maxsize=1)
 
@@ -914,16 +920,36 @@ class Run:
                         example = None
                     context = self.context(key)
                     image = capture.jpg
-                    if (self.retries % 3 or self.wait_count % 3 == 2) and len(self.allowed.moves) > 1:
+                    retry = self.retries % 3 or self.wait_count % 3 == 2
+                    direction = example[0].split("|")[0] if example else None
+                    learned = (
+                        example and not self.first_person and
+                        not self.prompt_goal.casefold().startswith("counter-strike 2") and
+                        (retry or (not self.confirmed and not self.retries)) and
+                        direction in ("left", "right", "up", "down") and
+                        example[0] in (direction+"|none", direction+"|jump") and
+                        not self.outcomes.blocked(key, direction+"|none") and
+                        self.win.focused()[0]
+                    )
+                    if learned:
+                        self.tick(time.monotonic()+.09)
+                        _, second = self.capture()
+                        if not fresh(capture, second):
+                            raise TransientView("Scene changed during learned step check")
+                        self.tell(f"Matched manual {direction} · checking two fresh views.")
+                        pending = task(verified_step, ai, model, image, second.jpg, direction)
+                    elif retry and len(self.allowed.moves) > 1:
                         self.retry_checks += 1
                         context = None
                         image = preview(image, 576 if self.first_person else 448)
                         if self.retry_checks == 1:
                             self.tell("Checking for a short keyboard move on a fresh frame.")
-                    self.inference = pending = task(
-                        decide, ai, image, self.allowed, self.prompt_goal, self.mouse,
-                        self.previous, example, context, preview(before.jpg, 320) if before else None, model,
-                    )
+                    if not learned:
+                        pending = task(
+                            decide, ai, image, self.allowed, self.prompt_goal, self.mouse,
+                            self.previous, example, context, preview(before.jpg, 320) if before else None, model,
+                        )
+                    self.inference = pending
                     # Never queue another request or apply a second action during
                     # review. A blank frame invalidates this decision even if the
                     # scene reappears before inference returns.
@@ -945,6 +971,8 @@ class Run:
                     except Exception as exc:
                         raise TransientView(f"Ollama · {exc}") from exc
                     _, current = self.capture()
+                    if learned and not self.win.focused()[0]:
+                        raise TransientView("Focus the game to use learned movement")
                     if interrupted or not fresh(
                         capture, current, move.button in POINTER,
                         (move.x, move.y) if move.button == "click" else None,
@@ -1017,6 +1045,8 @@ class Run:
             )
             action = self.steer(move.duration) or move
             source = "Beacon tracking" if self.demo_controller else "Qwen"
+            if not self.demo_controller and learned:
+                source = "Learned"
             if (action.label() == "wait" and example and example[0] != "still|none"
                     and not self.outcomes.blocked(key, example[0])):
                 action = Decision("Similar demonstration", *example[0].split("|"), example[1])

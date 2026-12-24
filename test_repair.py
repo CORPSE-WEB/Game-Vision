@@ -58,6 +58,28 @@ class Tests(unittest.TestCase):
         return Run(TERRARIA, LAYOUT, "play", "explore", 14400, False, self.log.append,
                    self.stop, Timeline(), **kwargs)
 
+    def test_verified_manual_move_reaches_keyboard_before_full_planner(self):
+        from gamesight.lessons import Memory
+        win = Mock(held=set(), request_help=False)
+        win.focused.return_value = (True, 1)
+        win.frame.return_value = np.random.default_rng(5).integers(0,255,(200,300,3),np.uint8)
+        win.set_keys.side_effect = lambda keys: self.stop.set()
+        run = self.make_run(background=True)
+        with patch.object(autoplay, "GameWindow", return_value=win), patch.object(
+                autoplay, "warm", return_value=(Mock(), "test")), patch.object(
+                Memory, "predict", return_value=("right|jump","hold")), patch.object(
+                autoplay, "confirm_demo", return_value=True) as verify, patch.object(
+                autoplay, "decide", side_effect=AssertionError("unexpected full planner")):
+            run.run()
+        verify.assert_called_once()
+        win.set_keys.assert_called_once_with({"d"})
+        self.assertEqual(run.sent, 1)
+
+    def test_learned_step_requires_current_gameplay(self):
+        with patch.object(autoplay, "confirm_demo", return_value=False):
+            with self.assertRaises(GameplayUncertain):
+                autoplay.verified_step(None, "test", b"a", b"b", "right")
+
     def test_live_profile_survives_and_mouse_requires_consent(self):
         layout = replace(LAYOUT, keys=(*LAYOUT.keys[:6], "Right", "q"))
         TERRARIA.save(layout)
