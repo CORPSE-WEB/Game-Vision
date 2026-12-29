@@ -1,5 +1,7 @@
 # Game Vision
 
+See [the 2.0 local development report](GAME_VISION_2.md) for setup, training, checkpoints, measured performance and current limits.
+
 Launch Game Vision from Applications or run `python agent.py` in the development environment. Reopen the application after upgrades. Use ./reinstall-game-vision.sh with the existing ~/local-ai-agent/venv to back up the desktop installation and learning data, run tests and install.
 
 ## Select and research
@@ -8,7 +10,7 @@ Launch Game Vision from Applications or run `python agent.py` in the development
 2. In Play, choose Select window. A recognized Steam game starts research on first selection. Guide has a switch for this. For other windows, including browsers, enter the public title on Guide and choose Research. Keep browser games in a dedicated window. A title change stops browser control.
 3. Research sends public game identifiers and search terms to Steam, Wikipedia and YouTube. It uses yt-dlp, local Ollama and the configured vision model. A YouTube video ID overrides automatic expert selection. Recommendations rely on titles, descriptions, available English captions and sampled preview frames. A title cannot verify professional status. Review the source links in Guide, especially for sequels or custom keybinds. Search again to refresh saved notes.
 4. Play automatically shows the AI objective and active key bindings. Your saved edits take priority, followed by supported Steam game files (Valve user_keys_default.vcfg plus overrides when the game process identifies its account), then documented guide keys. Guide can switch off saved-key priority for the current selection. Edit keys saves corrections. An unverified WASD preset is clearly labeled. When research is unavailable the AI follows the visible in-game objective. The controller supports four directions, four actions and optional mouse controls. CLI sessions and offline training reuse available cached guides.
-5. Choose 1 hour, 2 hours, 4 hours, a shorter preset or type 1–240 minutes. Preview sends no inputs. Start Play in a playable scene and focus the selected window. F8 or Stop ends a run. Verify F8 before relying on it. Background keys require game support. Keep mouse control in the foreground. Native Wayland-only windows, some input systems and some game genres are unsupported.
+5. Choose 1 hour, 2 hours, 4 hours, a shorter preset or type 1–240 minutes. Preview sends no inputs. Start Play in a playable scene and focus the selected window. F8 or Stop ends a run. Verify F8 before relying on it. Background control is available for the built-in demo. Keep mouse control in the foreground. Native Wayland-only windows, some input systems and some game genres are unsupported.
 
 ## Team
 
@@ -47,7 +49,7 @@ Choose a game and open History in the Activity toolbar. Play now records local s
 
 Use Open demo game, then Play. The built-in collection goal uses a local pixel tracker scoped to the demo process that this dashboard launched. It recognizes the blue player and gold diamond at rest and accepts WASD or arrow controls. Other games use the vision model. The Xvfb smoke test uses xdotool to verify actual collection and focus-loss stopping.
 
-During Play, manual gameplay keys temporarily yield control. After release and a short quiet interval, Game Vision checks a new frame before acting. The session clock continues. F8 or Stop ends the run. Keyboard Play defaults to background operation. Games that ignore background keys may need focus again. Mouse mode and foreground-only Play release controls when focus changes and resume after refocusing the selected game. Keep the game open and unminimized.
+During Play, manual gameplay keys temporarily yield control. After release and a short quiet interval, Game Vision checks a new frame before acting. The session clock continues. F8 or Stop ends the run. Live input outside the built-in demo requires the selected window to have focus. The CLI requires --bots-allowed for live Play. Use this only offline or where bots are explicitly permitted. Keep the game open and unminimized.
 
 Screen → Play and OBS capture target adjusts preview sampling (15, 30 or 60 FPS, default 60). Capture FPS measures Game Vision frames. Game rendering and model decisions have separate rates. The live dashboard skips duplicates and prioritizes the newest preview.
 ## Manual learning during Play

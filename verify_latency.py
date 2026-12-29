@@ -1,6 +1,8 @@
 """Simulated decision timing with static pixels and no game or device input."""
 
-import time, threading, sys, numpy as np
+import time
+import threading
+import numpy as np
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch

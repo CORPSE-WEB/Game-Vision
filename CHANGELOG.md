@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added [local 2.0 experiments and benchmark details](GAME_VISION_2.md). Preserve waits, normalize outcomes, review during holds and pause on focus loss.
+- Added sampled per-profile series, GRU and inverse training, offline video estimates, optional decoded YOLOX exports and lab controls.
+- Added per-action session history and mean and p95 latency reports.
+
 - Split vision review, progress tracking and UI widgets. Disable thinking for supported vision models.
 - Discover modules automatically during local installation and keep five verified snapshots. Reinstall no longer commits or pushes.
 
