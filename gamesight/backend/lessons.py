@@ -113,6 +113,27 @@ class Memory:
         prediction = self.predict(bgr)
         return prediction[0] if prediction else None
 
+    def nearby(self, bgr):
+        """Require repeated close examples before proposing a recovery chord."""
+        if self.count < 5:
+            return []
+        dist = np.abs(self.x[: self.count].astype(np.int16) - features(bgr)).mean(
+            axis=1
+        )
+        idx = np.argsort(dist)[:32]
+        idx = idx[dist[idx] <= 16]
+        result = []
+        for label in dict.fromkeys(self.y[idx]):
+            rows = idx[self.y[idx] == label]
+            if len(rows) >= 2:
+                result.append(
+                    (
+                        self.moves[label],
+                        ("tap", "step", "hold")[int(np.median(self.holds[rows]))],
+                    )
+                )
+        return result
+
     def predict(self, bgr):
         if self.count < 5:
             return None
@@ -126,11 +147,11 @@ class Memory:
         )
         best = int(votes.argmax())
         if votes[best] / votes.sum() < 0.6:
-            # Preserve unanimous movement when only the jump timing differs.
+            # Ambiguous jump timing is an abstention, never a stripped chord.
             choices = {self.moves[i] for i in self.y[idx]}
             for direction in ("left", "right", "up", "down"):
                 if choices == {direction + "|none", direction + "|jump"}:
-                    return direction + "|none", "step"
+                    return None
             if self.policy is not None:
                 a, b, c, d, labels = self.policy
                 scores = (

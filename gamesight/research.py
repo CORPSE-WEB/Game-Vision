@@ -532,7 +532,13 @@ def plan(target,name,guide,prefer_saved=True):
     """Resolve a fresh layout per selection, leaving profiles and lessons intact."""
     goal=objective(guide) or "Follow the current in-game objective shown on screen. Choose the next visible milestone."
     if prefer_saved and target.settings.is_file():
-        return target.load(),goal,"Saved controls"
+        saved=target.load()
+        if saved.playable(target)==saved:
+            return saved,goal,"Saved controls"
+        local=steam_layout(name,target) if name and not target.browser else None
+        if local:
+            return local[0],goal,local[1]+" · legacy bindings ignored"
+        return saved,goal,"Saved controls"
     local=steam_layout(name,target) if name and not target.browser else None
     if local:
         return local[0],goal,local[1]

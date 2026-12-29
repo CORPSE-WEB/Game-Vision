@@ -106,9 +106,10 @@ class Control(unittest.TestCase):
         r.held_until = time.monotonic() + 0.5
         r.fast.predict.side_effect = lambda *args: time.sleep(0.2)
         move = r.temporal_step(None, r.reference, "a")
-        self.assertEqual(move.label(), "wait")
+        self.assertIsNone(move)
         r.win.release.assert_called()
-        self.assertIsNone(r.fast)
+        self.assertIsNotNone(r.fast)
+        self.assertEqual(r.last_pause,"Expired prediction")
 
     def test_mouse_feedback_and_expiry(self):
         r = self.r

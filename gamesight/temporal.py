@@ -117,11 +117,21 @@ class Policy:
         with np.load(path, allow_pickle=False) as f:
             self.weights = [f[str(i)] for i in range(6)]
             self.labels = f["labels"]
+            self.threshold = float(f["threshold"]) if "threshold" in f else 0.85
+            if not 0.70 <= self.threshold <= 1:
+                raise ValueError("Invalid confidence gate")
             self.timing = dict(zip(self.labels, f["timing"])) if "timing" in f else {}
             if not all(np.isfinite(w).all() for w in self.weights):
                 raise ValueError("Nonfinite GRU weights")
             if any(v not in ("tap", "step", "hold") for v in self.timing.values()):
                 raise ValueError("Invalid GRU duration")
+        self.reset()
+
+    def invalidate(self):
+        self.invalid = True
+
+    def reset(self):
+        self.invalid = False
         self.history = []
         self.last = 0
 
@@ -139,6 +149,8 @@ class Policy:
         return probs / probs.sum(1, keepdims=True)
 
     def predict(self, frame, t):
+        if self.invalid:
+            self.reset()
         if not 0 < t - self.last < 0.16:
             self.history = []
         self.last = t
@@ -147,7 +159,7 @@ class Policy:
             return None
         p = self.probabilities(np.array([self.history], np.float32) / 255)[0]
         i = int(p.argmax())
-        if np.isfinite(p[i]) and p[i] >= 0.85:
+        if np.isfinite(p[i]) and p[i] >= self.threshold:
             return str(self.labels[i]), float(p[i])
         return None
 
@@ -208,12 +220,18 @@ def train(path, inverse=False):
         return
     split = sessions[max(1, int(0.8 * len(sessions))) :]
     val = np.array([r[0] in split for r in data])
+    calibration = (
+        np.array([r[0] == sessions[-len(split) - 1] for r in data])
+        if len(sessions) >= 5
+        else np.zeros(len(data), bool)
+    )
     labels, y = np.unique([r[2] for r in data], return_inverse=True)
     if len(labels) < 2 or len(labels) > 128 or val.sum() < 30 or (~val).sum() < 100:
         print("Need more varied demonstrations and validation samples.")
         return
     x = np.asarray([r[1] for r in data], np.float32) / 255
-    xt, yt = torch.from_numpy(x[~val]), torch.from_numpy(y[~val]).long()
+    training = ~(val | calibration)
+    xt, yt = torch.from_numpy(x[training]), torch.from_numpy(y[training]).long()
     gru = nn.GRU(x.shape[-1], 32, batch_first=True)
     head = nn.Linear(32, len(labels))
     params = list(gru.parameters()) + list(head.parameters())
@@ -227,8 +245,26 @@ def train(path, inverse=False):
     dst = Path(path).with_suffix(".inverse.npz" if inverse else ".gru.npz")
     candidate = dst.with_suffix(".candidate.npz")
     timing = {} if inverse else durations(path, set(split))
+    threshold = 0.85
+    if calibration.sum() >= 40:
+        with torch.no_grad():
+            probs = (
+                head(gru(torch.from_numpy(x[calibration]))[0][:, -1]).softmax(1).numpy()
+            )
+        # Choose coverage at a target precision on a disjoint calibration session.
+        for cutoff in (0.75, 0.8, 0.85, 0.9, 0.95, 0.98, 1.0):
+            keep = probs.max(1) >= cutoff
+            if (
+                keep.sum() >= 30
+                and np.mean(probs[keep].argmax(1) == y[calibration][keep]) >= 0.94
+            ):
+                threshold = cutoff
+                break
+        else:
+            threshold = 1.0
     np.savez_compressed(
         candidate,
+        threshold=threshold,
         timing=np.asarray([timing.get(label, "tap") for label in labels]),
         labels=labels,
         **{str(i): p.detach().numpy() for i, p in enumerate(params)},
@@ -244,7 +280,7 @@ def train(path, inverse=False):
         )
         pred = model.labels[p.argmax(1)]
         correct = pred == labels[y[val]]
-        confident = p.max(1) >= 0.85
+        confident = p.max(1) >= model.threshold
         return (
             correct.mean(),
             (correct & confident).mean(),

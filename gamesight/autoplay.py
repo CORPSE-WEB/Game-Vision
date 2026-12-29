@@ -59,10 +59,13 @@ class RewardMemory:
         ).fetchall()
         return str(rows)
 
-def verified_step(ai, model, first, last, direction):
+def verified_step(ai, model, first, last, direction, duration="step", layout=None):
     if not confirm_demo(ai, model, first, last, False):
         raise GameplayUncertain("Learned step paused · current gameplay not confirmed")
-    return Decision("Matched manual movement", direction, "none", "step")
+    if layout is not None:
+        from .motion import validated
+        return validated(layout,direction,duration,"Matched full demonstration")
+    return Decision("Conservative direction only", direction, "none", "step")
 
 
 def task(fn, *args):
@@ -233,6 +236,8 @@ class Run:
             delay = when - time.monotonic()
             if delay <= 0:
                 return
+            if self.win.held or getattr(self.win,"pressed",False) is True:
+                delay=min(delay,max(0,self.held_until-time.monotonic()))
             self.stop.wait(min(0.015, delay))
 
     def capture(self):
@@ -310,8 +315,10 @@ class Run:
                 self.sent += 1
         if label == "wait" and self.wait_count > 1 and time.monotonic() - self.last_message < 30:
             return
-        if source == "Vision" or time.monotonic() - self.last_message > 0.6:
-            self.tell(f"{source} · {label} · {d.evidence}")
+        if source in ("Vision","Recovery") or time.monotonic() - self.last_message > 0.6:
+            actual=" + ".join(sorted(keys)) or "none"
+            if d.button in POINTER:actual+=" + "+d.button
+            self.tell(f"{source} · {label} · {actual} · {d.duration} · {d.evidence}")
             self.last_message = time.monotonic()
 
     def lesson(self, memory):
@@ -531,16 +538,23 @@ class Run:
             from .temporal import Policy
             try:
                 self.fast=Policy(memory.path.with_suffix(".series.gru.npz"))
-                self.tell("GRU loaded · foreground movement and jump only")
+                self.tell("GRU loaded · validated foreground chords")
             except (OSError,KeyError,ValueError) as exc:
                 self.tell(f"GRU unavailable · {exc}")
+        from . import motion
+        self.history=motion.History()
+        self.timeline.motion=self.history
         self.start_study()
         self.inference = None
         try:
             while True:
                 try:
+                    if (self.live and not (self.background or self.first_person or self.demo_controller or self.target.browser)
+                            and (memory.count>=5 or self.fast is not None)):
+                        return motion.play(self,ai,memory,model)
                     return self._play_steps(ai,memory,model)
                 except ManualInput as cause:
+                    self.history.progress(time.monotonic())
                     self.yield_controls(cause)
         finally:
             if self.win.held or getattr(self.win,"pressed",False) is True:
@@ -656,12 +670,14 @@ class Run:
             self.win.focused()[0]
         )
         if learned:
-            self.tick(time.monotonic()+.09)
             _, second = self.capture()
             if not fresh(capture, second):
                 raise TransientView("Scene changed during learned step check")
-            self.tell(f"Matched manual {direction} · checking two fresh views.")
-            pending = task(verified_step, ai, model, image, second.jpg, direction)
+            if self.background:
+                self.tell(f"Conservative fallback · {example[0]} → {direction} step")
+                pending=task(verified_step,ai,model,image,second.jpg,direction)
+            else:
+                pending=task(verified_step,ai,model,image,second.jpg,*example,self.allowed)
         elif retry and len(self.allowed.moves) > 1:
             self.retry_checks += 1
             context = None
@@ -792,9 +808,10 @@ class Run:
             if time.monotonic()-capture.start>.04:
                 self.win.release()
                 self.timing.expired+=1
-                self.fast=None
-                self.tell("GRU missed its deadline · returning to scene review")
-                break
+                self.last_pause="Expired prediction"
+                self.tell("GRU missed deadline · replanning")
+                self.window_until=0
+                return None
             self.stop.wait(.001)
         if not self.fast:
             self.window_until=0
@@ -811,11 +828,12 @@ class Run:
             label,confidence=result
             if label in self.allowed.actions and not self.outcomes.blocked(key,label):
                 direction,button=label.split("|")
-                if button in ("none","jump"):
+                if button in self.allowed.buttons:
                     timing=getattr(self.fast,"timing",{})
                     duration=timing.get(label,"tap") if isinstance(timing,dict) else "tap"
                     return Decision(f"GRU {confidence:.0%}",direction,button,duration)
-        return Decision("GRU abstained","still","none","tap")
+        self.last_pause="Uncertain prediction"
+        return None
 
     def _play_steps(self,ai,memory,model):
         demo_previous = None

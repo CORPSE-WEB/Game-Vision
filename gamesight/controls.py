@@ -312,7 +312,9 @@ def windows():
             candidates.extend(d.create_resource_object("window", int(i)) for i in stack.value)
         candidates.extend(root.query_tree().children)
         unique = {w.id: w for w in candidates}
-        return [obj for w in unique.values() if (obj := inspect_window(d, w))]
+        # Window-manager frames share a process identity across unrelated games.
+        return [obj for w in unique.values() if (obj := inspect_window(d,w))
+                and obj.application != "mutter-x11-frames"]
 
 
 class WindowChanged(Stop):
