@@ -1,4 +1,3 @@
-import time
 """Choose one local game window and map a small vocabulary of actions to keys."""
 
 import hashlib
@@ -7,6 +6,7 @@ import json
 import os
 import re
 import string
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -437,7 +437,23 @@ class GameWindow(Window):
         if failed.get_error():
             raise Stop("The selected window rejected the keyboard event.")
 
+    def pointer_sample(self):
+        if not self.read_only or not self.check() or not self.pointer_over_game():
+            return None
+        pos=self.win.query_pointer()
+        geom=self.win.get_geometry()
+        if (not self.check() or not 0<=pos.win_x<geom.width or not 0<=pos.win_y<geom.height):
+            return None
+        return (pos.win_x,pos.win_y,geom.width,geom.height,(pos.mask>>8)&7)
+
+    def release_button(self):
+        if getattr(self,"pressed",False):
+            xtest.fake_input(self.d,X.ButtonRelease,1)
+            self.d.sync()
+            self.pressed=False
+
     def release(self):
+        self.release_button()
         if not self.direct:
             return super().release()
 
@@ -545,7 +561,7 @@ class GameWindow(Window):
             w = w.query_tree().parent
         return False
 
-    def pointer(self, button, x, y):
+    def pointer(self, button, x, y, hold=False):
         if self.background:
             raise Stop("Background mouse input is disabled.")
         if self.read_only or button not in POINTER or not self.check():
@@ -584,6 +600,11 @@ class GameWindow(Window):
             or not self.check()
         ):
             raise Stop("Could not verify the pointer target.")
+        if hold:
+            self.pressed=True
+            xtest.fake_input(self.d,X.ButtonPress,1)
+            self.d.sync()
+            return
         try:
             xtest.fake_input(self.d, X.ButtonPress, 1)
             self.d.sync()

@@ -114,6 +114,24 @@ def open_lab(app):
         except Exception as exc:
             log(f"{type(exc).__name__} · {exc}")
 
+    def series(t, mode):
+        if app.worker:
+            return log("Finish gameplay first.")
+        from .. import temporal
+
+        path = app.mapping.memory(t).path.with_suffix(".series.db")
+        if not path.is_file():
+            return log("Use Teach to record sessions first.")
+        args = [ROOT / "vision/bin/python", "-u", temporal.__file__, mode, path]
+        if mode == "video":
+            file = filedialog.askopenfilename(
+                parent=top, title="Select permitted gameplay footage for this profile"
+            )
+            if not file:
+                return
+            args.append(file)
+        launch(args)
+
     def train(t):
         if app.worker:
             return log("Finish gameplay before training.")
@@ -182,6 +200,13 @@ def open_lab(app):
         for name, fn in items:
             button(bar, name, fn).pack(side="left", padx=3)
 
+    row(
+        [
+            ("Train GRU + inverse", lambda: selected(lambda t: series(t, "train"))),
+            ("Estimate video actions", lambda: selected(lambda t: series(t, "video"))),
+            ("Roll back GRU", lambda: selected(lambda t: series(t, "restore"))),
+        ]
+    )
     row(
         [
             ("Train movement", lambda: selected(train)),

@@ -196,6 +196,9 @@ class Run:
         self.last_message = 0.0
         self.held_until = 0.0
         self.scored = -1
+        self.temporal_enabled = False
+        self.fast = None
+        self.window_until = 0
         self.anchor = None
         self.timing = timeline.timing = Timing()
         self.track = None
@@ -205,17 +208,24 @@ class Run:
 
     def guard(self):
         if self.stop.is_set():
+            if self.win.held or getattr(self.win,"pressed",False) is True:
+                self.win.release()
             raise Stop("Stopped.")
         now = time.monotonic()
         if now >= self.end:
             raise Stop("Session complete.")
-        if self.win.held and now >= self.held_until:
+        if (self.win.held or getattr(self.win,"pressed",False) is True) and now >= self.held_until:
             self.win.release()
         if self.check_environment and now >= self.next_check:
             self.next_check = now + 2
             self.check_environment()
-        if not self.win.check():
-            raise Stop("Game lost focus.")
+        try:
+            if not self.win.check():
+                raise Stop("Game lost focus.")
+        except (Stop,ManualInput,FocusAway):
+            if self.win.held or getattr(self.win,"pressed",False) is True:
+                self.win.release()
+            raise
 
     def tick(self, when):
         while True:
@@ -277,13 +287,21 @@ class Run:
         self.last_move = (
             self.layout.pack(d.direction, d.button) if keys or d.button in POINTER else None
         )
+        if d.button=="click":
+            self.last_move += f"@{d.x//10},{d.y//10}/{d.duration}"
         if self.live:
+            if getattr(self.win,"pressed",False) is True:
+                self.win.release_button()
             if self.win.held and not keys:
                 self.win.release()
             if d.button in POINTER and self.outcomes:
                 self.outcomes.moves.add(self.last_move)
             if d.button in POINTER:
-                self.win.pointer(d.button, d.x, d.y)
+                if d.button=="click" and d.duration=="hold":
+                    self.held_until=time.monotonic()+HOLD[d.duration]
+                    self.win.pointer(d.button,d.x,d.y,hold=True)
+                else:
+                    self.win.pointer(d.button, d.x, d.y)
             if keys:
                 self.guard()
                 self.held_until = time.monotonic() + HOLD[d.duration]
@@ -302,6 +320,8 @@ class Run:
         if not teach and memory.count < 5:
             raise Stop("Teach at least five examples first.")
         samples = Lessons(memory)
+        from .temporal import Dataset
+        series = Dataset(memory.path,self.goal) if teach else None
         try:
             while True:
                 now = time.monotonic()
@@ -317,6 +337,9 @@ class Run:
                     )
                     current = self.layout.decode(held)
                     samples.sample(frame, current, now)
+                    if current:
+                        pointer=self.win.pointer_sample() if self.mouse else None
+                        series.add(frame,current,now,pointer)
                     count = f"{memory.seen - initial + len(samples.samples)} examples"
                 else:
                     current = memory.suggest(frame)
@@ -337,6 +360,7 @@ class Run:
         finally:
             if teach:
                 samples.finish(time.monotonic())
+                series.close()
             if teach and memory.seen > initial:
                 memory.save()
                 self.tell(
@@ -430,6 +454,7 @@ class Run:
         self.last_pause = str(reason)[:150]
         self.win.release()
         self.anchor = None
+        self.window_until = 0
         self.track = self.last_move = self.last_scene = None
         self.previous = "none"
         self.last_observation = ""
@@ -502,6 +527,13 @@ class Run:
         self.manual_model=model
         from .backend.lab import open_observer
         self.observer=open_observer(self)
+        if self.temporal_enabled and not self.background and not self.first_person and not self.demo_controller:
+            from .temporal import Policy
+            try:
+                self.fast=Policy(memory.path.with_suffix(".series.gru.npz"))
+                self.tell("GRU loaded · foreground movement and jump only")
+            except (OSError,KeyError,ValueError) as exc:
+                self.tell(f"GRU unavailable · {exc}")
         self.start_study()
         self.inference = None
         try:
@@ -518,6 +550,7 @@ class Run:
         prior_action=self.last_move
         self.win.release()
         self.anchor = None
+        self.window_until = 0
         self.track = self.last_scene = self.last_move = None
         self.previous = "none"
         self.last_observation = ""
@@ -642,6 +675,7 @@ class Run:
                 break
             try:
                 self.capture()
+                self.timing.dropped+=1
             except TransientView:
                 interrupted = True
                 self.next_preview=time.monotonic()+1/self.capture_fps
@@ -735,6 +769,41 @@ class Run:
         if needed:
             self.lookup(needed)
 
+    def temporal_step(self, frame, capture, key):
+        if not self.fast or time.monotonic()>=self.window_until:
+            return None
+        if not self.win.focused()[0] or not fresh(self.reference,capture,True):
+            self.window_until=0
+            return None
+        future = task(self.fast.predict,frame,capture.start)
+        self.inference=future
+        while future.empty():
+            self.guard()
+            if time.monotonic()-capture.start>.04:
+                self.win.release()
+                self.timing.expired+=1
+                self.fast=None
+                self.tell("GRU missed its deadline · returning to scene review")
+                break
+            self.stop.wait(.001)
+        if not self.fast:
+            self.window_until=0
+            return Decision("Expired GRU","still","none","tap")
+        try:
+            result=pop(future)
+        except Exception as exc:
+            self.fast=None
+            raise TransientView(f"GRU disabled · {exc}") from exc
+        finally:
+            self.inference=None
+        if result:
+            label,confidence=result
+            if label in self.allowed.actions and not self.outcomes.blocked(key,label):
+                direction,button=label.split("|")
+                if button in ("none","jump"):
+                    return Decision(f"GRU {confidence:.0%}",direction,button,"tap")
+        return Decision("GRU abstained","still","none","tap")
+
     def _play_steps(self,ai,memory,model):
         demo_previous = None
         before = None
@@ -749,6 +818,7 @@ class Run:
                 self.poll_tips()
                 started = time.monotonic()
                 key = self.outcomes.context(frame)
+                quick=self.temporal_step(frame,capture,key)
                 reflex = None
                 if (self.reflex and self.track and started < reflex_until and before
                         and not self.background and not self.mouse and fresh(before,capture,True)
@@ -767,6 +837,9 @@ class Run:
                         if self.live:
                             self.beacons+=1
                             self.tell(f"Beacon collected · {self.beacons} this run.")
+                elif quick:
+                    reflex=None
+                    move,current,example,learned=quick,capture,None,False
                 elif reflex and reflex.direction in self.allowed.moves:
                     move = replace(reflex, player=self.track[0], target=self.track[1])
                     current, example, learned = capture, None, False
@@ -817,12 +890,19 @@ class Run:
             self.wait_count = self.wait_count + 1 if action.label() == "wait" else 0
             if self.wait_count:
                 self.last_pause = "Model chose to wait · " + action.evidence[:100]
-            if reflex:
+            if quick:
+                source = "GRU"
+            elif reflex:
                 source = "Reflex"
             elif not self.demo_controller:
                 reflex_until = time.monotonic()+.35
+                self.window_until=0
+                if (self.fast and action.direction!="still" and action.button=="none"
+                        and move.reward_event not in ("damage","death","blocked") and move.outcome!="blocked"):
+                    self.reference=current
+                    self.window_until=current.start+.75
             dispatch = time.monotonic()
-            if dispatch-capture.start > MAX_AGE:
+            if dispatch-capture.start > (.05 if quick else MAX_AGE):
                 self.timing.expired += 1
                 self.recover("Decision expired before execution")
                 before = None

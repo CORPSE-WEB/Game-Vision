@@ -71,6 +71,7 @@ class Dashboard:
         self.chat_log = {}
         self.last_answers = {}
         self.record=tk.BooleanVar()
+        self.temporal=tk.BooleanVar()
         self.practice=tk.BooleanVar()
         self.reflex=tk.BooleanVar()
         self.read_aloud=tk.BooleanVar()
@@ -491,13 +492,17 @@ class Dashboard:
             mouse.pack(anchor="w", pady=(0, 7))
             self.control.append(mouse)
             bg_keys = tk.Checkbutton(
-                p, text="Keep playing in background (keyboard only)",
+                p, text="Background input · Beacon Run only",
                 variable=self.background, command=lambda: self.allow_mouse.set(False),
                 bg=PANEL, fg=TEXT, selectcolor=WELL, activebackground=PANEL,
                 activeforeground=MINT, font=("Ubuntu", 10),
             )
             bg_keys.pack(anchor="w")
             self.control.append(bg_keys)
+            temporal = tk.Checkbutton(p, text="Temporal GRU · experimental", variable=self.temporal,
+                bg=PANEL, fg=TEXT, selectcolor=WELL, activebackground=PANEL, activeforeground=MINT)
+            temporal.pack(anchor="w")
+            self.control.append(temporal)
             self.tip_checkbox(p)
             label(
                 p, size=9, color=MUTED, textvariable=self.tip_note, wraplength=330
@@ -786,6 +791,16 @@ class Dashboard:
                 self.timer_entry.focus_set()
                 self.timer_entry.selection_range(0, "end")
                 return
+        local_demo = bool(custom and self.demo is not None and self.demo.poll() is None
+                          and self.selected.pid == self.demo.pid and self.selected.title=="Beacon Run")
+        if custom in ("play","step") and not local_demo:
+            from tkinter import messagebox
+            if not messagebox.askyesno("Game permission",
+                "Is this session offline or explicitly open to bots? Choose No for observation only.",
+                default="no"):
+                if custom == "step":
+                    return
+                mode = custom = "preview"
         public = self.game_name.get().strip()
         if custom:
             self.resolve_plan()
@@ -836,7 +851,8 @@ class Dashboard:
         public = self.game_name.get().strip()
         topic = self.tip_topic.get()
         auto_tips = self.auto_tips.get()
-        background = self.background.get()
+        background = self.background.get() and local_demo
+        temporal = self.temporal.get()
         auto_learning = self.auto_learning.get()
         lab_enabled=self.lab_enabled.get()
         demo = bool(custom in ("play","preview") and self.demo is not None
@@ -907,6 +923,7 @@ class Dashboard:
                                 game.prompt_goal = (public + " · " if public else "") + args[3]
                                 game.guide_notes = research.play_notes(guide)
                                 game.record,game.practice,game.reflex=record,practice,reflex
+                            game.temporal_enabled=temporal
                             game.capture_fps=fps
                             game.learn_manual=auto_learning
                             game.lab_enabled=lab_enabled

@@ -456,6 +456,8 @@ def main(argv=None):
     parser.add_argument(
         "--no-tips", action="store_true", help="Disable local DeepSeek tips."
     )
+    parser.add_argument("--bots-allowed",action="store_true",
+                        help="Confirm this session is offline or explicitly permits automated input.")
     opt = parser.parse_args(argv)
     if opt.minutes is not None:
         if not (opt.play or opt.preview) or not 1 <= opt.minutes <= 240:
@@ -510,6 +512,9 @@ def main(argv=None):
                 layout=Mapping.preset(opt.layout)
                 origin="Explicit preset"
             tell(origin+" · "+research.describe(layout.playable(target)))
+            if mode=="play" and not opt.bots_allowed:
+                mode="preview"
+                tell("Observation only. Use --bots-allowed for offline or explicitly bot-enabled sessions.")
             game = Run(
                 target,
                 layout,
@@ -522,7 +527,7 @@ def main(argv=None):
                 Timeline(),
                 game="" if opt.no_tips else (opt.tips_game or tips.game_name(target)),
                 topic=opt.topic,
-                background=opt.background or (opt.play and not opt.mouse),
+                background=False,
             )
             with monitor(stop, tell):
                 game.run()

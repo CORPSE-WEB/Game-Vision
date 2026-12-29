@@ -1,0 +1,101 @@
+"""Use a fresh disposable dataset. Teacher generates training labels only."""
+
+from contextlib import closing
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import numpy as np
+from verify_gameplay import SDLFixture
+from gamesight.temporal import Dataset, Policy
+from gamesight.backend.lab import ROOT
+from gamesight import temporal
+from gamesight.backend.vision import beacon_move
+from gamesight.controls import Mapping
+
+
+def collect(path):
+    rng = np.random.default_rng(11)
+    with closing(SDLFixture()) as game:
+        for i in range(30):
+            with closing(Dataset(path, "collect", "fixture")) as db:
+                for n in range(220):
+                    if n % 11 == 0:
+                        angle = rng.uniform(0, 6.283)
+                        distance = rng.uniform(70, 500)
+                        goal = rng.uniform([90, 140], [760, 380])
+                        game.game.targets = [goal]
+                        x, y = goal + [
+                            np.cos(angle) * distance,
+                            np.sin(angle) * distance,
+                        ]
+                        x, y = np.clip([x, y], [60, 125], [795, 410])
+                        if np.linalg.norm(goal - [x, y]) < 65:
+                            x = 700 if goal[0] < 400 else 120
+                    game.game.x, game.game.y = x, y
+                    frame = game.frame()
+                    move, _ = beacon_move(frame, None)
+                    db.add(frame, move.direction + "|none", (n + n // 11 * 8) / 30)
+                    x += np.sign(goal[0] - x) * 1.4
+                    y += np.sign(goal[1] - y) * 1.4
+    subprocess.run(
+        [
+            ROOT / "vision/bin/python",
+            temporal.__file__,
+            "train",
+            path.with_suffix(".series.db"),
+        ],
+        check=True,
+    )
+
+
+def trial(policy, seconds=12):
+    with closing(SDLFixture()) as game:
+        layout = Mapping.preset("WASD")
+        start = time.monotonic()
+        latencies = []
+        sent = 0
+        try:
+            while time.monotonic() - start < seconds:
+                t = time.monotonic()
+                frame = game.frame()
+                if policy:
+                    result = policy.predict(frame, t)
+                    if not result and len(policy.history) == 5:
+                        # Closed offline fixture only. Also measure an unconstrained policy.
+                        probs = policy.probabilities(
+                            np.asarray([policy.history], np.float32) / 255
+                        )[0]
+                        result = policy.labels[probs.argmax()], probs.max()
+                    label = result[0] if result else "still|none"
+                else:
+                    label = beacon_move(frame, None)[0].direction + "|none"
+                keys = set(layout.actions[label])
+                game.set_keys(keys)
+                sent += int(bool(keys))
+                latencies.append(1000 * (time.monotonic() - t))
+                time.sleep(max(0, t + 1 / 60 - time.monotonic()))
+        finally:
+            game.release()
+        print(
+            "GRU" if policy else "tracker",
+            len(latencies) / seconds,
+            "cycles/s",
+            sent,
+            "active",
+            game.game.count,
+            "collections",
+            np.percentile(latencies, [50, 95]),
+            "ms p50/p95",
+        )
+        assert not game.held
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "demo.npz"
+        collect(path)
+        trial(None)
+        model = path.with_suffix(".series.gru.npz")
+        if model.exists():
+            trial(Policy(model))
