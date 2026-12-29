@@ -36,6 +36,22 @@ def report(run: Any) -> None:
             "marker_moves": run.marker_moves,
             "terrain_shifts": run.terrain_shifts,
         }
+        timing = getattr(run, "timing", None)
+        if timing and timing.rows:
+            import numpy as np
+
+            values["expired_decisions"] = timing.expired
+            values["skipped_during_review"] = timing.dropped
+            for source in {r[0] for r in timing.rows}:
+                records = [r for r in timing.rows if r[0] == source]
+                name = source.lower().replace(" ", "_")
+                values[name + "_samples"] = len(records)
+                for idx, metric in enumerate(("review", "dispatch", "reaction"), 2):
+                    samples = np.asarray([r[idx] for r in records]) * 1000
+                    values[f"{name}_{metric}_mean_ms"] = float(samples.mean())
+                    values[f"{name}_{metric}_p95_ms"] = float(
+                        np.percentile(samples, 95)
+                    )
         for ext, body in (
             ("json", json.dumps(values) + "\n"),
             ("prom", "".join(f"gamevision_last_{k} {v}\n" for k, v in values.items())),

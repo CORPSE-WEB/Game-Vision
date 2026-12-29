@@ -391,7 +391,7 @@ def main(argv=None):
     group.add_argument("--continuous", action="store_true",
                        help="Rotate through authorized Steam games in offline mode.")
     parser.add_argument("--background", action="store_true",
-                        help="Permit keyboard events to the selected unfocused game.")
+                        help="Use window-directed keyboard routing. Live controls pause on focus loss.")
     group.add_argument("--test", action="store_true", help="Analyze one OBS frame.")
     group.add_argument(
         "--watch",
@@ -527,7 +527,7 @@ def main(argv=None):
                 Timeline(),
                 game="" if opt.no_tips else (opt.tips_game or tips.game_name(target)),
                 topic=opt.topic,
-                background=False,
+                background=opt.background,
             )
             with monitor(stop, tell):
                 game.run()

@@ -15,6 +15,10 @@ def connect():
         visits INTEGER, PRIMARY KEY(profile,scene,action));
     CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, session INTEGER,
         step INTEGER, event TEXT, detail TEXT, jpg BLOB);
+    CREATE TABLE IF NOT EXISTS actions(session INTEGER, step INTEGER, frame REAL,
+        sent REAL, action TEXT, duration TEXT, origin TEXT, x INTEGER, y INTEGER,
+        outcome TEXT DEFAULT 'unclear', event TEXT DEFAULT 'unclear', reward INTEGER DEFAULT 0,
+        PRIMARY KEY(session,step));
     CREATE INDEX IF NOT EXISTS recent_games ON sessions(game, id DESC);
     CREATE INDEX IF NOT EXISTS session_clips ON clips(session, id);
     """)
@@ -32,6 +36,18 @@ class Coach:
         self.bad=self.good=self.next_frame=self.next_save=0
         self.failures={}
         self.hits={}
+
+    def executed(self,step,frame,sent,label,decision,origin):
+        self.db.execute("""INSERT INTO actions(session,step,frame,sent,action,duration,origin,x,y)
+            VALUES(?,?,?,?,?,?,?,?,?)""",(self.id,step,frame,sent,label,decision.duration,origin,
+            decision.x if decision.button=="click" else None,
+            decision.y if decision.button=="click" else None))
+        if step%500==0:
+            self.db.execute("DELETE FROM actions WHERE rowid <= (SELECT rowid FROM actions ORDER BY rowid DESC LIMIT 1 OFFSET 100000)")
+
+    def result(self,step,outcome,event,reward):
+        self.db.execute("UPDATE actions SET outcome=?,event=?,reward=? WHERE session=? AND step=?",
+            (outcome,event,reward,self.id,step))
 
     def learned(self,scene):
         return self.db.execute("SELECT action,round(value,2),visits FROM skills WHERE profile=? AND scene=? ORDER BY value DESC",

@@ -53,8 +53,16 @@ def train(source):
     path = folder / source.name
     if path.exists():
         with np.load(path, allow_pickle=False) as old:
-            if float(old["score"]) > score:
-                print("Keeping higher scoring checkpoint.")
+            logits = np.maximum(x[valid] @ old["a"] + old["b"], 0) @ old["c"] + old["d"]
+            indices = (
+                (logits[:, 0] > 0).astype(int)
+                if logits.shape[1] == 1
+                else logits.argmax(1)
+            )
+            previous = float(np.mean(old["labels"][indices] == y[valid]))
+            print(f"Previous checkpoint on same blocks {previous:.1%}")
+            if previous >= score:
+                print("Keeping previous checkpoint.")
                 return
     with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
         try:
@@ -156,11 +164,26 @@ def observe(game):
 
     engine = RapidOCR()
     hk = detector() if game == "hollow" else None
+    custom = None
+    if game.startswith("yolox:"):
+        try:
+            from yolox import Detector
+
+            custom = Detector(Path(game[6:]))
+        except Exception as exc:
+            print("ERROR YOLOX unavailable " + str(exc)[:120], flush=True)
     anchors = {}
     for line in sys.stdin:
         try:
             frame = cv2.imdecode(np.frombuffer(base64.b64decode(line), np.uint8), 1)
             boxes = detect(hk, frame) if hk else []
+            if custom is not None:
+                try:
+                    boxes = custom(frame)
+                except Exception as exc:
+                    print("ERROR YOLOX disabled " + str(exc)[:120], flush=True)
+                    custom = None
+                    continue
             result = engine(frame)
             # Keep only gameplay vocabulary. Never forward chat or arbitrary screen text.
             for word, points, score in zip(

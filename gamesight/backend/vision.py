@@ -422,7 +422,7 @@ def decide(
         f"Directions: {', '.join(layout.moves)}. Buttons: {', '.join(layout.buttons)}. "
         + (
             "Mouse options are look_left, look_right, look_up, look_down and click. "
-            "Only click actual game objects. x and y are integer percentages from top left. "
+            "Only click actual game objects. Click with hold presses left for up to 0.56s. x and y are integer percentages from top left. "
             if mouse
             else ""
         )

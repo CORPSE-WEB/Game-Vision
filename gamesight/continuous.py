@@ -84,7 +84,7 @@ def train(appid, cfg, stop):
             return
         session = Run(
             target, layout, "play", goal, remaining, False, tell, stop, Timeline(),
-            game=name, background=True, training=True, check_environment=require_offline,
+            game=name, background=False, training=True, check_environment=require_offline,
         )
         session.guide_notes=" ".join([guide.get("progression",""),guide.get("tactics",""),*guide.get("skills",[])[:2]])
         session.run(already_locked=True)

@@ -49,7 +49,7 @@ def collect(path):
     )
 
 
-def trial(policy, seconds=12):
+def trial(policy, seconds=12, unrestricted=False):
     with closing(SDLFixture()) as game:
         layout = Mapping.preset("WASD")
         start = time.monotonic()
@@ -61,7 +61,7 @@ def trial(policy, seconds=12):
                 frame = game.frame()
                 if policy:
                     result = policy.predict(frame, t)
-                    if not result and len(policy.history) == 5:
+                    if unrestricted and not result and len(policy.history) == 5:
                         # Closed offline fixture only. Also measure an unconstrained policy.
                         probs = policy.probabilities(
                             np.asarray([policy.history], np.float32) / 255
@@ -78,7 +78,11 @@ def trial(policy, seconds=12):
         finally:
             game.release()
         print(
-            "GRU" if policy else "tracker",
+            (
+                ("GRU unrestricted" if unrestricted else "GRU gated")
+                if policy
+                else "tracker"
+            ),
             len(latencies) / seconds,
             "cycles/s",
             sent,
@@ -99,3 +103,19 @@ if __name__ == "__main__":
         model = path.with_suffix(".series.gru.npz")
         if model.exists():
             trial(Policy(model))
+            trial(Policy(model), unrestricted=True)
+        if path.with_suffix(".series.inverse.npz").exists():
+            import cv2
+
+            video = str(Path(tmp) / "offline.avi")
+            with closing(SDLFixture()) as game:
+                writer = cv2.VideoWriter(
+                    video, cv2.VideoWriter_fourcc(*"MJPG"), 30, (856, 500)
+                )
+                try:
+                    for n in range(90):
+                        game.game.x = 140 + 4 * n
+                        writer.write(game.frame())
+                finally:
+                    writer.release()
+            temporal.analyze(path.with_suffix(".series.db"), video)

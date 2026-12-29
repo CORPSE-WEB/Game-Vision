@@ -132,6 +132,22 @@ def open_lab(app):
             args.append(file)
         launch(args)
 
+    def stats(t):
+        import sqlite3
+        from contextlib import closing
+
+        base = app.mapping.memory(t).path
+        path = base.with_suffix(".series.db")
+        log(
+            f"Profile {base.stem} · detector {base.with_suffix('.yolox.onnx').is_file()} · GRU {base.with_suffix('.series.gru.npz').is_file()} · inverse {base.with_suffix('.series.inverse.npz').is_file()}"
+        )
+        if path.exists():
+            with closing(sqlite3.connect(path, timeout=0.1)) as db:
+                for source, count, sessions in db.execute(
+                    "SELECT source,count(*),count(distinct session) FROM samples GROUP BY source"
+                ):
+                    log(f"{source} · {count} frames in {sessions} sessions")
+
     def train(t):
         if app.worker:
             return log("Finish gameplay before training.")
@@ -209,6 +225,7 @@ def open_lab(app):
     )
     row(
         [
+            ("Dataset", lambda: selected(stats)),
             ("Train movement", lambda: selected(train)),
             ("Restore previous", lambda: selected(restore)),
             ("Session scores", lambda: selected(history)),

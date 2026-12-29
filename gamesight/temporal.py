@@ -45,6 +45,9 @@ class Dataset:
         self.pending = 0
 
     def add(self, frame, action, t, pointer=None, result=None):
+        self.append(features(frame), action, t, pointer, result)
+
+    def append(self, vector, action, t, pointer=None, result=None):
         self.db.execute(
             "INSERT INTO samples VALUES(NULL,?,?,?,?,?,?,?,?)",
             (
@@ -52,7 +55,7 @@ class Dataset:
                 self.source,
                 self.goal,
                 t,
-                zlib.compress(features(frame).tobytes(), 1),
+                zlib.compress(vector.tobytes(), 1),
                 action,
                 json.dumps(pointer),
                 json.dumps(result),
@@ -77,6 +80,36 @@ class Dataset:
             self.db.close()
 
 
+def durations(path, exclude):
+    """Typical continuous time for a demonstrated chord, using training sessions only."""
+    from collections import defaultdict
+
+    spans = defaultdict(list)
+    last = None
+    with sqlite3.connect(path) as db:
+        for session, t, action in db.execute(
+            "SELECT session,t,action FROM samples WHERE source IN ('teach','verified') ORDER BY id"
+        ):
+            if session in exclude:
+                last = None
+                continue
+            if last and last[0] == session and 0 < t - last[1] < 0.16:
+                if action == last[2]:
+                    last = (session, t, action, last[3])
+                    continue
+                spans[last[2]].append(t - last[3])
+            last = (session, t, action, t)
+    return {
+        label: (
+            "hold"
+            if np.median(vals) >= 0.45
+            else "step" if np.median(vals) >= 0.2 else "tap"
+        )
+        for label, vals in spans.items()
+        if len(vals) >= 3
+    }
+
+
 class Policy:
     """Exported PyTorch GRU gates in reset, update, new order."""
 
@@ -84,6 +117,11 @@ class Policy:
         with np.load(path, allow_pickle=False) as f:
             self.weights = [f[str(i)] for i in range(6)]
             self.labels = f["labels"]
+            self.timing = dict(zip(self.labels, f["timing"])) if "timing" in f else {}
+            if not all(np.isfinite(w).all() for w in self.weights):
+                raise ValueError("Nonfinite GRU weights")
+            if any(v not in ("tap", "step", "hold") for v in self.timing.values()):
+                raise ValueError("Invalid GRU duration")
         self.history = []
         self.last = 0
 
@@ -116,12 +154,31 @@ class Policy:
 
 def sequences(path, inverse):
     with sqlite3.connect(path) as db:
-        rows = db.execute("""SELECT session,t,state,action FROM samples
+        rows = db.execute("""SELECT session,t,state,action,pointer FROM samples
           WHERE source IN ('teach','verified','fixture') ORDER BY id""")
         buf = []
-        for session, t, state, action in rows:
+        previous = None
+        for session, t, state, action, raw in rows:
+            pointer = json.loads(raw)
             if buf and (session != buf[-1][0] or not 0 < t - buf[-1][1] < 0.16):
                 buf = []
+                previous = None
+            if inverse and pointer:
+                if pointer[4]:
+                    action += f"+buttons{pointer[4]}"
+                if previous and pointer[2:4] == previous[2:4]:
+                    dx, dy = pointer[0] - previous[0], pointer[1] - previous[1]
+                    if max(abs(dx), abs(dy)) >= 5:
+                        action += (
+                            "+"
+                            + (
+                                ("left" if dx < 0 else "right")
+                                if abs(dx) > abs(dy)
+                                else ("up" if dy < 0 else "down")
+                            )
+                            + "_pointer"
+                        )
+            previous = pointer
             buf = (
                 buf
                 + [
@@ -169,8 +226,10 @@ def train(path, inverse=False):
             opt.step()
     dst = Path(path).with_suffix(".inverse.npz" if inverse else ".gru.npz")
     candidate = dst.with_suffix(".candidate.npz")
+    timing = {} if inverse else durations(path, set(split))
     np.savez_compressed(
         candidate,
+        timing=np.asarray([timing.get(label, "tap") for label in labels]),
         labels=labels,
         **{str(i): p.detach().numpy() for i, p in enumerate(params)},
     )

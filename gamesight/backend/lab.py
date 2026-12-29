@@ -104,6 +104,10 @@ def open_observer(run):
         or run.prompt_goal.lower().startswith("hollow knight")
         else "general"
     )
+    model = run.manual_memory.path.with_suffix(".yolox.onnx")
+    if model.is_file() and model.with_suffix(".json").is_file():
+        game = "yolox:" + str(model)
+        run.tell("Lab · Testing profile YOLOX detector")
     try:
         worker = Observer(game, run.timeline, run.tell)
         run.tell(

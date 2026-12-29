@@ -377,6 +377,9 @@ class GameWindow(Window):
             if down and not self.help_pressed:
                 self.request_help = True
             self.help_pressed = down
+        if getattr(self,"require_focus",False) and not self.focused()[0]:
+            self.release()
+            raise FocusAway()
         if self.focused()[0]:
             for name,code in self.codes.items():
                 if code and (self.direct or name not in self.held) and keys[code//8] & (1 << (code%8)):

@@ -543,7 +543,7 @@ class Run:
                 except ManualInput as cause:
                     self.yield_controls(cause)
         finally:
-            if self.win.held or getattr(self.win,"pressed",False):
+            if self.win.held or getattr(self.win,"pressed",False) is True:
                 self.win.release()
 
     def yield_controls(self,cause=None):
@@ -558,6 +558,9 @@ class Run:
         self.tell("Waiting for game focus · Session still running." if isinstance(cause,FocusAway)
                   else "Manual control · AI resumes after key release.")
         since = None
+        from collections import deque
+        from .temporal import Dataset, features
+        sequence=deque(maxlen=600)
         samples=Demonstration()
         next_sample=0.0
         review=None
@@ -586,6 +589,10 @@ class Run:
                                 self.tell("Could not verify demonstration · "+str(exc)[:100])
                         if verified:
                             count=samples.commit(self.manual_memory,time.monotonic())
+                            if sequence and hasattr(self.manual_memory,"path"):
+                                with closing(Dataset(self.manual_memory.path,self.goal,"verified")) as series:
+                                    for t,vec,label in sequence:
+                                        series.append(vec,label,t,result={"correcting":prior_action})
                             if count and prior_action and prior_action != samples.rows[0][1]:
                                 self.tell(f"Takeover · AI {prior_action} · demonstrated {samples.rows[0][1]}")
                             self.tell(f"Learned {count} manual examples · {self.manual_memory.count} available")
@@ -614,12 +621,14 @@ class Run:
                             if self.demo_controller:
                                 beacon_positions(frame)
                             if blocked:
+                                sequence.clear()
                                 samples=Demonstration()
                                 blocked=False
                             if samples.first is None:
                                 self.tell("Watching manual gameplay · Learning mapped keys and timing")
                             self.timeline.image(frame,"Manual demonstration · "+action,held)
                             samples.observe(frame,action,now,self.timeline.latest().jpg)
+                            sequence.append((now,features(frame),action))
                     except (ManualInput,TransientView,GameplayUncertain):
                         samples.lesson.finish(now)
             if since is not None:
@@ -734,7 +743,7 @@ class Run:
                 outcome = "blocked"
             elif move.outcome == "blocked":
                 outcome = event = "blocked"
-            elif unchanged:
+            elif unchanged and not (self.demo_controller and event=="collect"):
                 outcome = event = "unclear"
             elif REWARDS.get(event, 0) > 0:
                 outcome = "progress"
@@ -743,6 +752,7 @@ class Run:
             move = replace(move, outcome=outcome, reward_event=event)
             if outcome in ("progress", "blocked"):
                 if self.coach:
+                    self.coach.result(self.sent,outcome,event,REWARDS.get(event,0))
                     self.coach.feedback(self.last_scene,self.last_move,outcome,event,key)
                 self.outcomes.record(self.last_scene, self.last_move, outcome)
                 if self.outcomes.changes and self.outcomes.changes % 10 == 0:
@@ -753,7 +763,7 @@ class Run:
                 )
         else:
             move = replace(move, outcome="unclear", reward_event="unclear")
-        if self.unresponsive == 3:
+        if self.unresponsive == 3 and not self.demo_controller:
             self.tell("No visible response to three inputs. Check focus and game bindings.")
         if self.coach:
             event=move.reward_event if move.reward_event!="unclear" else move.outcome
@@ -788,6 +798,7 @@ class Run:
             self.stop.wait(.001)
         if not self.fast:
             self.window_until=0
+            self.inference=None
             return Decision("Expired GRU","still","none","tap")
         try:
             result=pop(future)
@@ -801,7 +812,9 @@ class Run:
             if label in self.allowed.actions and not self.outcomes.blocked(key,label):
                 direction,button=label.split("|")
                 if button in ("none","jump"):
-                    return Decision(f"GRU {confidence:.0%}",direction,button,"tap")
+                    timing=getattr(self.fast,"timing",{})
+                    duration=timing.get(label,"tap") if isinstance(timing,dict) else "tap"
+                    return Decision(f"GRU {confidence:.0%}",direction,button,duration)
         return Decision("GRU abstained","still","none","tap")
 
     def _play_steps(self,ai,memory,model):
@@ -908,7 +921,11 @@ class Run:
                 before = None
                 continue
             self.act(action, source)
+            if quick:
+                self.held_until=min(self.window_until,self.held_until)
             self.timing.add(source,capture.start,inference_end-started,dispatch,self.live)
+            if self.live and self.coach and self.last_move:
+                self.coach.executed(self.sent,capture.start,time.monotonic(),self.last_move,action,source)
             self.last_scene = key
             before = current if self.live and self.last_move else None
             # Pump the next frame during a hold. guard owns release deadlines
@@ -979,6 +996,7 @@ class Run:
         with closing(GameWindow(self.target, self.allowed, self.live,
                                 foreground=not self.background)) as win:
             self.win = win
+            win.require_focus = not self.demo_controller
             if self.mode == "step":
                 return self.test_step()
             memory = self.layout.memory(self.target)
@@ -991,7 +1009,7 @@ class Run:
                 self.prompt_goal="Counter-Strike 2 · "+self.goal
                 self.tell("CS2 · Use Practice with bots. Spawn as a player, close menus and focus the game for keyboard input.")
             if self.background:
-                self.tell("Background keyboard enabled. F8 stops. Some games require focus.")
+                self.tell("Window-only keyboard · F8 stops." if self.demo_controller else "Focus the selected game. Input pauses on focus loss.")
             else:
                 self.tell(f"Focus {self.target.title[:60]}. F8 stops.")
             until = time.monotonic() + 60
