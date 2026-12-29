@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from contextlib import closing, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -194,6 +194,7 @@ class Run:
         self.previous = "none"
         self.last_message = 0.0
         self.held_until = 0.0
+        self.scored = -1
         self.track = None
         self.capture_fps = 60
         self.capture_cost = .006
@@ -271,11 +272,13 @@ class Run:
         self.timeline.detail = source + " · " + label + " · " + d.evidence[:65]
         self.previous = label
         self.last_move = (
-            self.layout.pack(d.direction, d.button) if keys and d.button not in POINTER else None
+            self.layout.pack(d.direction, d.button) if keys or d.button in POINTER else None
         )
         if self.live:
-            if self.win.held:
+            if self.win.held and not keys:
                 self.win.release()
+            if d.button in POINTER and self.outcomes:
+                self.outcomes.moves.add(self.last_move)
             if d.button in POINTER:
                 self.win.pointer(d.button, d.x, d.y)
             if keys:
@@ -656,7 +659,8 @@ class Run:
         return move, current, example, learned
 
     def _record_progress(self, move, before, capture, key, demo_previous, prior_positions):
-        if before and self.last_move and self.last_scene:
+        if before and self.last_move and self.last_scene and self.scored != self.sent:
+            self.scored = self.sent
             # An unchanged image is evidence against crediting success.
             # Changed pixels alone are never proof of movement.
             unchanged = cv2.absdiff(before.gray, capture.gray).mean() < 0.45
@@ -674,18 +678,31 @@ class Run:
                 self.terrain_shifts += 1
             unchanged = evidence == "no match" or (unchanged and not evidence)
             self.unresponsive = self.unresponsive + 1 if unchanged else 0
-            if self.coach and (not unchanged or move.outcome=="blocked"):
-                self.coach.feedback(self.last_scene,self.last_move,move.outcome,move.reward_event,key)
-            if not unchanged or move.outcome == "blocked":
-                self.outcomes.record(self.last_scene, self.last_move, move.outcome)
+            event = move.reward_event
+            if REWARDS.get(event, 0) < 0:
+                outcome = "blocked"
+            elif move.outcome == "blocked":
+                outcome = event = "blocked"
+            elif unchanged:
+                outcome = event = "unclear"
+            elif REWARDS.get(event, 0) > 0:
+                outcome = "progress"
+            else:
+                outcome = event = move.outcome
+            move = replace(move, outcome=outcome, reward_event=event)
+            if outcome in ("progress", "blocked"):
+                if self.coach:
+                    self.coach.feedback(self.last_scene,self.last_move,outcome,event,key)
+                self.outcomes.record(self.last_scene, self.last_move, outcome)
                 if self.outcomes.changes and self.outcomes.changes % 10 == 0:
                     self.outcomes.save()
-            if not unchanged and move.reward_event != "unclear":
                 self.reward_total += self.rewards.record(
                     self.reward_key or self.game or self.target.title, self.last_scene,
-                    self.last_move, move.reward_event,
+                    self.last_move, event,
                 )
-            if self.unresponsive == 3:
+        else:
+            move = replace(move, outcome="unclear", reward_event="unclear")
+        if self.unresponsive == 3:
                 self.tell("No visible response to three inputs. Check focus and game bindings.")
         if self.coach:
             event=move.reward_event if move.reward_event!="unclear" else move.outcome
@@ -717,6 +734,9 @@ class Run:
                     prior_positions=demo_previous
                     move,demo_previous=beacon_move(frame,demo_previous)
                     current,example=capture,None
+                    # A display refresh is not a new objective or a collision.
+                    if move.reward_event != "collect":
+                        move = replace(move, outcome="unclear", reward_event="unclear")
                     if move.reward_event=="collect":
                         if self.live:
                             self.beacons+=1
@@ -744,13 +764,9 @@ class Run:
                 if move.player != "none" and move.target != "none"
                 and move.player != move.target and move.button == "none" else None
             )
-            action = self.steer(move.duration) or move
+            action = (self.steer(move.duration) if self.track else None) or move
             source = "Beacon tracking" if self.demo_controller else "Vision"
             if not self.demo_controller and learned:
-                source = "Learned"
-            if (action.label() == "wait" and example and example[0] != "still|none"
-                    and not self.outcomes.blocked(key, example[0])):
-                action = Decision("Similar demonstration", *example[0].split("|"), example[1])
                 source = "Learned"
             if not self.demo_controller and self.practice and self.coach and action.button=="none" and action.direction!="still":
                 alternative=self.coach.alternative(key,action.direction+"|none",self.allowed.actions)
@@ -773,21 +789,9 @@ class Run:
             self.act(action, source)
             self.last_scene = key
             before = current if self.live and self.last_move else None
-            # Release on the hold deadline, then review only a post-action image.
-            self.animate_hold(max(self.held_until, time.monotonic() + 0.09) + 0.09)
-
-            if (self.reflex and self.live and self.track and not self.mouse and not self.background
-                    and action.direction!="still" and action.button=="none" and self.last_move):
-                try:
-                    _,check=self.capture()
-                    if (check.start-current.start<.9 and fresh(current,check,True)
-                            and tracking.response(current,check,action.direction,self.track[0])=="marker"):
-                        step=self.steer("tap")
-                        if step and step.direction==action.direction and step.direction in self.allowed.moves:
-                            self.act(step,"Reflex")
-                            self.animate_hold(self.held_until+.09)
-                except TransientView:
-                    self.track=None
+            # Pump the next frame during a hold. guard owns release deadlines
+            # even while the planner thread is stalled.
+            self.tick(self.next_preview)
 
     def run(self, already_locked=False):
         self._managed=True
