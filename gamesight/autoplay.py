@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
+from .performance import Timing
 from . import models, storage, tips, tracking, coach
 from .controls import OFFSETS, POINTER, GameWindow, WindowChanged, identity
 from .frames import preview
@@ -195,6 +196,8 @@ class Run:
         self.last_message = 0.0
         self.held_until = 0.0
         self.scored = -1
+        self.anchor = None
+        self.timing = timeline.timing = Timing()
         self.track = None
         self.capture_fps = 60
         self.capture_cost = .006
@@ -228,7 +231,7 @@ class Run:
         self.guard()
         if time.monotonic() - started > 0.35:
             raise TransientView("Game capture stalled. Try a smaller window.")
-        self.timeline.image(frame, self.timeline.detail)
+        self.timeline.image(frame, self.timeline.detail, started=started)
         elapsed = time.monotonic()-started
         self.capture_cost=max(.003,elapsed,self.capture_cost*.9)
         self.next_preview=started+max(1/self.capture_fps,elapsed*1.25)
@@ -426,6 +429,7 @@ class Run:
     def recover(self, reason):
         self.last_pause = str(reason)[:150]
         self.win.release()
+        self.anchor = None
         self.track = self.last_move = self.last_scene = None
         self.previous = "none"
         self.last_observation = ""
@@ -500,15 +504,20 @@ class Run:
         self.observer=open_observer(self)
         self.start_study()
         self.inference = None
-        while True:
-            try:
-                return self._play_steps(ai,memory,model)
-            except ManualInput as cause:
-                self.yield_controls(cause)
+        try:
+            while True:
+                try:
+                    return self._play_steps(ai,memory,model)
+                except ManualInput as cause:
+                    self.yield_controls(cause)
+        finally:
+            if self.win.held or getattr(self.win,"pressed",False):
+                self.win.release()
 
     def yield_controls(self,cause=None):
         prior_action=self.last_move
         self.win.release()
+        self.anchor = None
         self.track = self.last_scene = self.last_move = None
         self.previous = "none"
         self.last_observation = ""
@@ -652,6 +661,7 @@ class Run:
         ):
             age=time.monotonic()-capture.start
             if age >= MAX_AGE:
+                self.timing.expired += 1
                 self.slow_decisions=2
             reason = "Capture interrupted" if interrupted else (
                 "Decision expired" if age >= MAX_AGE else "Scene changed")
@@ -672,7 +682,14 @@ class Run:
                 delta=demo_previous[0]-prior_positions[0]
                 vector={"right":(1,0),"left":(-1,0),"up":(0,-1),"down":(0,1)}
                 evidence="marker" if delta @ vector.get(self.last_move.split("|")[0],(0,0))>2 else "no match"
+            if self.track and not self.demo_controller and evidence == "no match":
+                anchor = getattr(self,"anchor",None)
+                if anchor and anchor[:2] == (self.last_move,self.track) and 0 < capture.start-anchor[2].start < .25:
+                    evidence = tracking.response(anchor[2], capture, self.last_move.split("|")[0], self.track[0])
+                else:
+                    self.anchor = (self.last_move,self.track,before)
             if evidence == "marker":
+                self.anchor = None
                 self.marker_moves += 1
             elif evidence == "terrain":
                 self.terrain_shifts += 1
@@ -703,7 +720,7 @@ class Run:
         else:
             move = replace(move, outcome="unclear", reward_event="unclear")
         if self.unresponsive == 3:
-                self.tell("No visible response to three inputs. Check focus and game bindings.")
+            self.tell("No visible response to three inputs. Check focus and game bindings.")
         if self.coach:
             event=move.reward_event if move.reward_event!="unclear" else move.outcome
             self.coach.snapshot(self,capture,event)
@@ -721,6 +738,7 @@ class Run:
     def _play_steps(self,ai,memory,model):
         demo_previous = None
         before = None
+        reflex_until = 0
         while True:
             self.guard()
             try:
@@ -729,7 +747,15 @@ class Run:
                     self.win.request_help = False
                     self.lookup("general", True)
                 self.poll_tips()
+                started = time.monotonic()
                 key = self.outcomes.context(frame)
+                reflex = None
+                if (self.reflex and self.track and started < reflex_until and before
+                        and not self.background and not self.mouse and fresh(before,capture,True)
+                        and self.anchor and self.anchor[:2]==(self.last_move,self.track)
+                        and capture.start-self.anchor[2].start < .25
+                        and tracking.response(self.anchor[2],capture,self.last_move.split("|")[0],self.track[0])=="marker"):
+                    reflex = self.steer("tap")
                 if self.demo_controller:
                     prior_positions=demo_previous
                     move,demo_previous=beacon_move(frame,demo_previous)
@@ -741,7 +767,11 @@ class Run:
                         if self.live:
                             self.beacons+=1
                             self.tell(f"Beacon collected · {self.beacons} this run.")
+                elif reflex and reflex.direction in self.allowed.moves:
+                    move = replace(reflex, player=self.track[0], target=self.track[1])
+                    current, example, learned = capture, None, False
                 else:
+                    reflex = None
                     move, current, example, learned = self._review_frame(
                         ai, memory, model, frame, capture, before, key)
             except (TransientView, GameplayUncertain) as exc:
@@ -749,6 +779,7 @@ class Run:
                 self.recover(exc)
                 continue
 
+            inference_end = time.monotonic()
             if self.waiting is not None:
                 self.tell("Gameplay confirmed. Resuming.")
             self.waiting = None
@@ -786,7 +817,18 @@ class Run:
             self.wait_count = self.wait_count + 1 if action.label() == "wait" else 0
             if self.wait_count:
                 self.last_pause = "Model chose to wait · " + action.evidence[:100]
+            if reflex:
+                source = "Reflex"
+            elif not self.demo_controller:
+                reflex_until = time.monotonic()+.35
+            dispatch = time.monotonic()
+            if dispatch-capture.start > MAX_AGE:
+                self.timing.expired += 1
+                self.recover("Decision expired before execution")
+                before = None
+                continue
             self.act(action, source)
+            self.timing.add(source,capture.start,inference_end-started,dispatch,self.live)
             self.last_scene = key
             before = current if self.live and self.last_move else None
             # Pump the next frame during a hold. guard owns release deadlines

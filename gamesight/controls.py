@@ -1,3 +1,4 @@
+import time
 """Choose one local game window and map a small vocabulary of actions to keys."""
 
 import hashlib
@@ -456,6 +457,12 @@ class GameWindow(Window):
                 raise Stop("Invalid demo action.")
             self.check()
             self.direct = True
+            now = time.monotonic()
+            if self.held == set(keys) and getattr(self,"demo_pipe",None) is not None:
+                if now >= getattr(self,"refresh_at",0):
+                    for key in keys:
+                        self.send_key(key,True)
+                    self.refresh_at = now + .25
             if self.held != set(keys):
                 self.release()
                 for key in keys:

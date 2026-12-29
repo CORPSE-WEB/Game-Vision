@@ -60,5 +60,34 @@ class Monitor:
         with lock:
             lines.append("Active calls   "+(", ".join(active.values()) or "None"))
             lines.extend(f"Last {role}   {sec:.2f} s" for role,sec in last.items())
+        if getattr(timeline,"timing",None):
+            lines.extend(timeline.timing.summary())
         return "\n".join(lines)
 
+
+
+class Timing:
+    """Rolling timings per controller. Capture timestamps precede pixel reads."""
+    def __init__(self):
+        from collections import deque
+        self.rows = deque(maxlen=300)
+        self.expired = self.dropped = 0
+
+    def add(self, source, start, infer, dispatch, live):
+        now=time.monotonic()
+        self.rows.append((source,now,infer,now-dispatch,now-start,live))
+
+    def summary(self):
+        import numpy as np
+        rows=list(self.rows)
+        if not rows:
+            return []
+        source=rows[-1][0]
+        latest=[r for r in rows if r[0]==source]
+        rate=(len(latest)-1)/max(.001,latest[-1][1]-latest[0][1])
+        times=np.array([r[2:5] for r in latest])*1000
+        stats=zip(times.mean(0),np.percentile(times,95,axis=0))
+        return [f"{source} · {rate:.1f} decisions/s", "Mean / p95 ms"]+[
+            f"{name}  {avg:.1f} / {p95:.1f}" for name,(avg,p95) in
+            zip(("Review","Dispatch","Capture → dispatch" if rows[-1][-1] else "Preview total"),stats)
+        ]+[f"Expired {self.expired} · skipped {self.dropped}"]
