@@ -25,6 +25,7 @@ class History:
     def progress(self, t):
         self.moves.clear()
         self.failures.clear()
+        self.avoid.clear()
         self.since = t
         self.cooldown = 0
 
@@ -191,6 +192,7 @@ def assess(r, h, ticket, review, after, next_key):
             h.jumps += 1
     if r.coach:
         r.coach.result(step, outcome, event, REWARDS.get(event, 0))
+        r.coach.observed(step, after.index, "visual assessment")
         r.coach.feedback(scene, label, outcome, event, next_key)
     r.outcomes.record(scene, label, outcome)
     r.reward_total += r.rewards.record(
@@ -203,6 +205,7 @@ def play(r, ai, memory, model):
     import cv2
 
     h = r.history
+    route = None
     # A worker never writes to the live demonstration store or the X connection.
     policy = r.fast
     if policy is not None:
@@ -231,6 +234,15 @@ def play(r, ai, memory, model):
                 r.tick(time.monotonic() + 0.04)
                 continue
             now = time.monotonic()
+            if (
+                ticket
+                and not ticket.get("closed")
+                and not r.win.held
+                and not getattr(r.win, "pressed", False)
+            ):
+                if r.coach:
+                    r.coach.ended(ticket["step"], now)
+                ticket["closed"] = True
             if ticket and now - ticket["sent"] >= 0.15 and not ticket["measured"]:
                 ticket["measured"] = True
                 before = ticket["before"]
@@ -246,16 +258,21 @@ def play(r, ai, memory, model):
                     True,
                 )
                 ticket["same"] = cv2.absdiff(before.gray, cap.gray).mean() < 0.45
+                if r.coach:
+                    r.coach.observed(ticket["step"], cap.index, evidence or "unknown")
                 r.terrain_shifts += int(evidence == "terrain")
                 r.marker_moves += int(evidence == "marker")
                 if evidence == "no match" or ticket["same"]:
-                    h.failed(ticket["label"], now)
+                    if ticket["decision"].direction != "still":
+                        h.failed(ticket["label"], now)
             if r.win.request_help:
                 r.win.request_help = False
                 r.lookup("general", True)
             r.poll_tips()
             key = r.outcomes.context(frame)
             if until and (now >= until or not fresh(reference, cap)):
+                if not fresh(reference, cap) and now < until:
+                    pending_invalid = True
                 r.win.release()
                 until = 0
                 plan = ticket = None
@@ -304,6 +321,7 @@ def play(r, ai, memory, model):
                         r.wait_count = 0
                         until = min(sent_frame.start + 4.8, now + 2.5)
                         plan = review
+                        route = review.direction
                         if until <= now:
                             r.win.release()
                             plan = None
@@ -352,9 +370,12 @@ def play(r, ai, memory, model):
                 continue
             now = time.monotonic()
             if result is None:
+                if pending is None:
+                    review_at = now
+                r.last_pause = "Movement worker late"
                 if now >= until:
                     r.win.release()
-                r.timing.dropped += 1
+                r.timing.misses += 1
                 r.tick(r.next_preview)
                 continue
             origin, output, cost = result
@@ -379,6 +400,7 @@ def play(r, ai, memory, model):
                 continue
             errors = 0
             candidate, example, nearby = output
+            r.timing.predictions.append((time.monotonic(), cost))
             if plan is not None:
                 move, source = plan, "Vision"
                 plan = None
@@ -407,6 +429,27 @@ def play(r, ai, memory, model):
                 continue
             now = time.monotonic()
             intended = move.label()
+            if source != "Vision" and (route, move.direction) in (
+                ("left", "right"),
+                ("right", "left"),
+            ):
+                # A near-identical scrolling view can match the opposite demonstration.
+                # Require fresh high-level intent for a reversal; never flip it silently.
+                review_at = min(review_at, now)
+                r.last_pause = "Conflicting route · checking current scene"
+                r.tick(r.next_preview)
+                continue
+            if (
+                ticket
+                and (r.win.held or getattr(r.win, "pressed", False))
+                and source != "Vision"
+            ):
+                if (
+                    ticket["source"] == "Recovery"
+                    or ticket["decision"].button != "none"
+                ):
+                    r.tick(r.next_preview)
+                    continue
             move, source = choose(r, h, move, source, key, nearby, now)
             if move is None:
                 r.win.release()
@@ -435,6 +478,10 @@ def play(r, ai, memory, model):
                 r.timing.expired += 1
                 r.tick(r.next_preview)
                 continue
+            if pending is not None and not pending.empty():
+                continue
+            if ticket and r.coach and not ticket.get("closed"):
+                r.coach.ended(ticket["step"], dispatch)
             r.act(move, source)
             r.held_until = min(r.held_until, until)
             sent = time.monotonic()
@@ -457,9 +504,19 @@ def play(r, ai, memory, model):
             )
             if r.coach:
                 r.coach.executed(r.sent, origin.start, sent, r.last_move, move, source)
+                r.coach.trace(
+                    r.sent,
+                    origin.index,
+                    intended,
+                    sorted(r.win.held),
+                    move.button,
+                    dispatch - origin.start,
+                )
                 r.coach.snapshot(r, cap, "unclear")
             r.tick(r.next_preview)
     finally:
         r.win.release()
         lane.close()
+        if ticket and r.coach and not ticket.get("closed"):
+            r.coach.ended(ticket["step"], time.monotonic())
         r.timing.dropped += lane.dropped

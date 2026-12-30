@@ -40,3 +40,147 @@ class Motion(unittest.TestCase):
         )
         h.failed("right|jump", 2)
         self.assertIsNone(h.alternative([("right|jump", "step")], 3))
+
+
+class Runtime(unittest.TestCase):
+    def test_bound_latest(self):
+        from gamesight.motion import Lane
+        import threading
+
+        event = threading.Event()
+        ready = threading.Event()
+
+        def compute(a, i):
+            ready.set()
+            event.wait(1)
+            return i
+
+        lane = Lane(compute)
+        lane.submit((0, 1))
+        self.assertTrue(ready.wait(1))
+        for i in range(2, 10):
+            lane.submit((0, i))
+        event.set()
+        out = lane.results.get(timeout=1)
+        if out[0] != 9:
+            out = lane.results.get(timeout=1)
+        lane.close()
+        self.assertEqual(out[0], 9)
+        self.assertEqual(lane.dropped, 7)
+
+    def test_late_review_scores_original_once(self):
+        from gamesight.motion import assess, History
+        from gamesight.autoplay import Decision
+        from unittest.mock import Mock
+        from types import SimpleNamespace as NS
+
+        run = Mock(sent=15, reward_total=0)
+        run.rewards.record.return_value = -20
+        t = dict(
+            scored=False,
+            step=2,
+            sent=1,
+            scene="start",
+            label="right|jump",
+            source="GRU",
+        )
+        review = Decision(
+            "damage", "left", "none", "tap", outcome="progress", reward_event="damage"
+        )
+        for i in range(2):
+            assess(run, History(), t, review, NS(index=7, start=2), "after")
+        run.coach.result.assert_called_once_with(2, "blocked", "damage", -20)
+        self.assertEqual(run.reward_total, -20)
+
+    def test_controller(self):
+        import numpy as np
+        import tempfile, threading
+        from pathlib import Path
+        from unittest.mock import Mock
+        from gamesight import autoplay, storage
+        from gamesight.controls import Target
+        from gamesight.frames import Timeline
+        from gamesight.observe import Stop
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(storage, "DATA", Path(tmp)),
+        ):
+            target = Target(1, 2, "3", "game", "game", "game")
+            layout = Mapping.preset("WASD")
+            stop = threading.Event()
+            run = autoplay.Run(
+                target,
+                layout,
+                "play",
+                "move",
+                4,
+                False,
+                lambda _: None,
+                stop,
+                Timeline(),
+            )
+            run.end = time.monotonic() + 3
+            frame = np.random.default_rng(3).integers(
+                0, 255, (200, 380, 3), dtype=np.uint8
+            )
+            memory = layout.memory(target)
+            from gamesight.backend.lessons import features
+
+            for _ in range(6):
+                memory.add(features(frame), "right|jump", 1)
+            win = run.win = Mock(held=set(), pressed=False, request_help=False)
+            win.frame.return_value = frame
+            win.set_keys.side_effect = lambda keys: setattr(win, "held", set(keys))
+            win.release.side_effect = lambda: win.held.clear()
+            seen = []
+
+            def review(*args):
+                seen.append(run.timeline.count)
+                if len(seen) > 1:
+                    time.sleep(0.25)
+                    stop.set()
+                return autoplay.Decision("go", "right", "none", "step")
+
+            with patch.object(autoplay, "decide", review):
+                with self.assertRaises(Stop):
+                    run.drive(None, memory)
+            run.rewards.db.close()
+            self.assertGreaterEqual(len(seen), 2)
+            self.assertGreater(run.timeline.count - seen[1], 5)
+            self.assertGreater(len(run.timing.predictions), 10)
+            win.set_keys.assert_any_call({"d", "space"})
+            self.assertFalse(win.held)
+
+
+class Safety(unittest.TestCase):
+    def test_stalled_owner(self):
+        from gamesight.watch import Watch, X
+        import threading
+        from unittest.mock import Mock
+
+        d = Mock()
+        stop = threading.Event()
+        with patch("gamesight.watch.xtest.fake_input") as send:
+            watch = Watch(stop, lambda: d)
+            watch.arm(time.monotonic(), [11, 12], True)
+            self.assertTrue(stop.wait(0.5))
+            watch.close()
+            self.assertEqual(
+                [c.args[1:] for c in send.call_args_list],
+                [(X.KeyRelease, 11), (X.KeyRelease, 12), (X.ButtonRelease, 1)],
+            )
+
+    def test_cancelled_lease(self):
+        from gamesight.watch import Watch
+        import threading
+        from unittest.mock import Mock
+
+        stop = threading.Event()
+        with patch("gamesight.watch.xtest.fake_input") as send:
+            watch = Watch(stop, Mock)
+            watch.arm(time.monotonic() + 0.5, [11], False)
+            watch.cancel()
+            stop.set()
+            watch.close()
+            send.assert_not_called()

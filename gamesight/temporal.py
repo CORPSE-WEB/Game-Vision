@@ -43,6 +43,7 @@ class Dataset:
         self.source = source
         self.limit = max(100, int(os.getenv("GV_SERIES_LIMIT", "100000")))
         self.pending = 0
+        self.last_input = None
 
     def add(self, frame, action, t, pointer=None, result=None):
         self.append(features(frame), action, t, pointer, result)

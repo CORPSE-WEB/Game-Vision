@@ -48,6 +48,10 @@ def report(run: Any) -> None:
                 values[name + "_samples"] = len(records)
                 for idx, metric in enumerate(("review", "dispatch", "reaction"), 2):
                     samples = np.asarray([r[idx] for r in records]) * 1000
+                    values[f"{name}_{metric}_median_ms"] = float(np.median(samples))
+                    values[f"{name}_{metric}_p99_ms"] = float(
+                        np.percentile(samples, 99)
+                    )
                     values[f"{name}_{metric}_mean_ms"] = float(samples.mean())
                     values[f"{name}_{metric}_p95_ms"] = float(
                         np.percentile(samples, 95)

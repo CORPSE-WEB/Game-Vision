@@ -19,6 +19,9 @@ def connect():
         sent REAL, action TEXT, duration TEXT, origin TEXT, x INTEGER, y INTEGER,
         outcome TEXT DEFAULT 'unclear', event TEXT DEFAULT 'unclear', reward INTEGER DEFAULT 0,
         PRIMARY KEY(session,step));
+    CREATE TABLE IF NOT EXISTS action_trace(session INTEGER, step INTEGER, frame_id INTEGER,
+        intended TEXT, inputs TEXT, frame_age REAL, ended REAL, after_id INTEGER,
+        evidence TEXT, PRIMARY KEY(session,step));
     CREATE INDEX IF NOT EXISTS recent_games ON sessions(game, id DESC);
     CREATE INDEX IF NOT EXISTS session_clips ON clips(session, id);
     """)
@@ -44,6 +47,18 @@ class Coach:
             decision.y if decision.button=="click" else None))
         if step%500==0:
             self.db.execute("DELETE FROM actions WHERE rowid <= (SELECT rowid FROM actions ORDER BY rowid DESC LIMIT 1 OFFSET 100000)")
+
+    def trace(self,step,frame_id,intended,keys,button,age):
+        self.db.execute("INSERT INTO action_trace(session,step,frame_id,intended,inputs,frame_age) VALUES (?,?,?,?,?,?)",
+            (self.id,step,frame_id,intended,"+".join(keys)+" / "+button,age))
+        if step%500==0:
+            self.db.execute("DELETE FROM action_trace WHERE rowid <= (SELECT rowid FROM action_trace ORDER BY rowid DESC LIMIT 1 OFFSET 100000)")
+
+    def ended(self,step,t):
+        self.db.execute("UPDATE action_trace SET ended=? WHERE session=? AND step=? AND ended IS NULL",(t,self.id,step))
+
+    def observed(self,step,index,evidence):
+        self.db.execute("UPDATE action_trace SET after_id=?,evidence=? WHERE session=? AND step=?",(index,evidence,self.id,step))
 
     def result(self,step,outcome,event,reward):
         self.db.execute("UPDATE actions SET outcome=?,event=?,reward=? WHERE session=? AND step=?",

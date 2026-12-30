@@ -451,6 +451,17 @@ class GameWindow(Window):
             return None
         return (pos.win_x,pos.win_y,geom.width,geom.height,(pos.mask>>8)&7)
 
+    def enable_watch(self, stop):
+        from .watch import Watch
+        self.watch=Watch(stop)
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            if getattr(self,"watch",None):
+                self.watch.close()
+
     def release_button(self):
         if getattr(self,"pressed",False):
             xtest.fake_input(self.d,X.ButtonRelease,1)
@@ -458,6 +469,9 @@ class GameWindow(Window):
             self.pressed=False
 
     def release(self):
+        watch=getattr(self,"watch",None)
+        if watch:
+            watch.cancel()
         self.release_button()
         if not self.direct:
             return super().release()

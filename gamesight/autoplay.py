@@ -313,9 +313,12 @@ class Run:
                 self.win.set_keys(keys)
             if keys or d.button in POINTER:
                 self.sent += 1
+                watch=getattr(self.win,"watch",None)
+                if watch and hasattr(self.win,"codes") and isinstance(self.win.codes,dict):
+                    watch.arm(self.held_until,[self.win.codes[k] for k in keys],getattr(self.win,"pressed",False))
         if label == "wait" and self.wait_count > 1 and time.monotonic() - self.last_message < 30:
             return
-        if source in ("Vision","Recovery") or time.monotonic() - self.last_message > 0.6:
+        if source in ("Vision","Recovery") or (source=="Learned" and self.sent<=1) or time.monotonic() - self.last_message > 0.6:
             actual=" + ".join(sorted(keys)) or "none"
             if d.button in POINTER:actual+=" + "+d.button
             self.tell(f"{source} · {label} · {actual} · {d.duration} · {d.evidence}")
@@ -346,7 +349,14 @@ class Run:
                     samples.sample(frame, current, now)
                     if current:
                         pointer=self.win.pointer_sample() if self.mouse else None
-                        series.add(frame,current,now,pointer)
+                        previous,old_pointer=series.last_input or ((),None)
+                        sample={"pressed":sorted(set(held)-set(previous)), "released":sorted(set(previous)-set(held)),
+                                "sampled":time.monotonic()}
+                        if old_pointer and pointer:
+                            sample.update(dx=pointer[0]-old_pointer[0],dy=pointer[1]-old_pointer[1],
+                                          button_changes=pointer[4]^old_pointer[4])
+                        series.add(frame,current,now,pointer,sample)
+                        series.last_input=(held,pointer)
                     count = f"{memory.seen - initial + len(samples.samples)} examples"
                 else:
                     current = memory.suggest(frame)
@@ -1002,6 +1012,8 @@ class Run:
             self.guard()
             self.held_until = time.monotonic() + HOLD["step"]
             self.win.set_keys(set(keys))
+            if getattr(self.win,"watch",None) and isinstance(self.win.codes,dict):
+                self.win.watch.arm(self.held_until,[self.win.codes[k] for k in keys],False)
             self.sent += 1
             self.tick(self.held_until)
         except ManualInput:
@@ -1015,6 +1027,8 @@ class Run:
                                 foreground=not self.background)) as win:
             self.win = win
             win.require_focus = not self.demo_controller
+            if self.live and not self.background and not self.demo_controller and hasattr(win,"enable_watch"):
+                win.enable_watch(self.stop)
             if self.mode == "step":
                 return self.test_step()
             memory = self.layout.memory(self.target)
