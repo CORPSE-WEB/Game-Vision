@@ -139,6 +139,20 @@ def exercise(seconds, delay):
         return dict(
             capture_fps=round(r.timeline.fps, 2),
             frames=r.timeline.count,
+            perception_hz=round(r.timing.rate(r.timing.views), 2),
+            decisions_hz=round(r.timing.counters()["decisions_hz"], 2),
+            expired=r.timing.expired,
+            overwritten=r.timing.dropped,
+            input_dispatch_ms=(
+                np.round(
+                    np.percentile(
+                        [row[3] * 1000 for row in r.timing.rows], [50, 95, 99]
+                    ),
+                    2,
+                ).tolist()
+                if samples
+                else []
+            ),
             sent=r.sent,
             requests=len(calls),
             terrain=r.terrain_shifts,

@@ -75,6 +75,75 @@ with subprocess.Popen([sys.executable,"-B","-m","gamesight.demo"]) as process:
             root.update()
             assert view.winfo_ismapped()
             view.destroy()
+            # Exercise the real picker and binding editor before handing the
+            # controller to the demo. Changes stay in the temporary profile.
+            from gamesight.frontend import options, picker
+            from gamesight import temporal
+            from tkinter import ttk
+            from unittest.mock import Mock
+            import io
+
+            def children(parent):
+                for w in parent.winfo_children():
+                    yield w
+                    yield from children(w)
+
+            def invoke(parent,name):
+                next(w for w in children(parent) if isinstance(w,tk.Button) and w.cget("text")==name).invoke()
+                root.update()
+
+            chosen=[]
+            picker.pick_window(root,app.selected,chosen.append)
+            root.update()
+            top=root.grab_current()
+            search=next(w for w in children(top) if isinstance(w,tk.Entry))
+            search.insert(0,"Missing window")
+            root.update()
+            tree=next(w for w in children(top) if isinstance(w,ttk.Treeview))
+            assert not tree.get_children()
+            search.delete(0,"end")
+            invoke(top,"Refresh")
+            with patch.object(picker,"windows",return_value=[]):
+                invoke(top,"Select window")
+            assert not chosen and top.winfo_exists()
+            invoke(top,"Refresh")
+            invoke(top,"Select window")
+            assert chosen==[app.selected]
+            saved=[]
+            options.edit(root,app.selected,app.mapping,saved.append)
+            root.update()
+            top=root.grab_current()
+            combos=[w for w in children(top) if isinstance(w,ttk.Combobox)]
+            combos[0].set("Arrows")
+            combos[0].event_generate("<<ComboboxSelected>>")
+            root.update()
+            combos[1].set("Right")
+            invoke(top,"Save controls")
+            assert not saved
+            combos[1].set("Left")
+            invoke(top,"Save controls")
+            assert saved[0].keys[:2]==("Left","Right")
+            open_lab(app)
+            root.update()
+            panel=app.lab_window
+            for caption in ("Restore previous","Train movement","Train GRU + inverse","Dataset","Session scores"):
+                invoke(panel,caption)
+            memory=app.mapping.memory(app.selected)
+            dataset=temporal.Dataset(memory.path,"trial")
+            dataset.add(np.zeros((80,100,3),np.uint8),"left|none",1)
+            dataset.close()
+            invoke(panel,"Dataset")
+            task=Mock(stdout=io.StringIO("local test\\n"))
+            task.wait.return_value=0
+            task.poll.return_value=0
+            with patch("gamesight.frontend.lab.subprocess.Popen",return_value=task) as start,patch("gamesight.frontend.lab.filedialog.askopenfilename",return_value="trial.avi"):
+                for caption in ("Train GRU + inverse","Estimate video actions","Index video","Roll back GRU","Search commentary"):
+                    invoke(panel,caption)
+                assert start.call_count==5
+                invoke(panel,"Stop task")
+            panel.destroy()
+            print("Picker revalidation, binding editor, dataset and lab command routing verified")
+
     finally:
         process.terminate()
 @performance.measured("test")

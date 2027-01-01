@@ -36,3 +36,5 @@ __pycache__/
 *.sqlite
 *.npz
 *.bundle
+!/verify_endurance.py
+!/GAME_VISION_2_1.md

@@ -19,7 +19,7 @@ from gamesight.observe import Stop
 from gamesight.profiles import Detector, Profile, View, surface
 from gamesight.realtime import Pipeline, Strategy
 from gamesight.reflex import Applied, Controller, Intent, Replay, outcome
-from verify_latency import exercise
+from verify_latency import COLORS, World, exercise
 
 
 class ReflexTests(unittest.TestCase):
@@ -240,7 +240,7 @@ class ReflexTests(unittest.TestCase):
         )
         self.assertIsNone(self.ctrl.evaluate(self.after(0.3, player=(66, 50))))
         self.assertEqual(len(self.db.samples), 1)
-        a = replace(self.a, view=replace(self.v, health=4))
+        a = replace(self.a, step=2, view=replace(self.v, health=4))
         self.ctrl.applied(a)
         self.assertIsNone(
             self.ctrl.evaluate(self.after(0.36, health=2, player=(63, 50)))
@@ -259,7 +259,7 @@ class ReflexTests(unittest.TestCase):
         recovery = self.ctrl.plan(view)
         self.assertEqual((recovery.source, recovery.move.button), ("Recovery", "jump"))
         self.ctrl.applied(Applied(2, recovery, view, self.t + 0.29))
-        self.assertEqual(self.ctrl.evaluate(self.after(0.58))[1], "blocked")
+        self.assertEqual(self.ctrl.evaluate(self.after(0.58))[1], "stuck")
         for dt in (1, 2, 4, 9, 16):
             self.assertIsNone(self.ctrl.plan(self.after(dt)))
         self.assertEqual(self.r.history.recoveries, 1)
@@ -328,3 +328,42 @@ class ReflexTests(unittest.TestCase):
         self.assertGreater(result["terrain"], 0)
         self.assertEqual(result["requests"], 1)
         self.assertFalse(result["held"] or result["left"])
+
+    def test_repeated_sessions_learn_to_clear_an_unmarked_step(self):
+        # Only the pixels provide feedback. The controller cannot see the wall
+        # label or read the simulator's distance, jump flag or input history.
+        storage.atomic(
+            self.target.settings.with_suffix(".realtime.json"),
+            dict(
+                kind="platform",
+                route="right",
+                strategy=False,
+                colors={k: COLORS[k] for k in ("player", "resource")},
+            ),
+        )
+        first = []
+        for _ in range(3):
+            run = autoplay.Run(
+                self.target,
+                self.layout,
+                "play",
+                "Explore right",
+                1,
+                False,
+                lambda _: None,
+                threading.Event(),
+                Timeline(),
+            )
+            world = run.win = World()
+            world.distance = 32
+            run.end = world.t0 + 0.58
+            try:
+                with self.assertRaisesRegex(Stop, "Session complete"):
+                    run.drive(None, self.layout.memory(self.target))
+            finally:
+                if run.rewards:
+                    run.rewards.db.close()
+            self.assertTrue(world.jumped)
+            self.assertFalse(world.held)
+            first.append(world.commands[0][1])
+        self.assertEqual(first, [("d",), ("d",), ("d", "space")])
