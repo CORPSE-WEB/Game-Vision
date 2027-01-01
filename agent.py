@@ -435,7 +435,7 @@ def main(argv=None):
         help="Allow in-game pointer actions with --play.",
     )
     parser.add_argument(
-        "--fps", type=int, choices=[15, 30, 60], default=60, help="OBS capture target."
+        "--fps", type=int, choices=[15, 30, 60], default=60, help="Play and OBS capture target."
     )
     duration = parser.add_mutually_exclusive_group()
     duration.add_argument(
@@ -529,6 +529,7 @@ def main(argv=None):
                 topic=opt.topic,
                 background=opt.background,
             )
+            game.capture_fps = opt.fps
             with monitor(stop, tell):
                 game.run()
         elif opt.watch or opt.test:

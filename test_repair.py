@@ -65,6 +65,9 @@ class Tests(unittest.TestCase):
         win.frame.return_value = np.random.default_rng(5).integers(0,255,(200,300,3),np.uint8)
         win.set_keys.side_effect = lambda keys: self.stop.set()
         run = self.make_run(background=True)
+        # Random pixels do not pass the Terraria HUD gate. Use the generic profile here.
+        run.target=replace(TERRARIA,exe="/bin/fixture")
+        run.seconds=3
         with patch.object(autoplay, "GameWindow", return_value=win), patch.object(
                 autoplay, "warm", return_value=(Mock(), "test")), patch.object(
                 Memory, "predict", return_value=("right|jump","hold")), patch.object(
@@ -141,10 +144,12 @@ class Tests(unittest.TestCase):
 
     def test_repeated_uncertainty_and_blank_then_multiple_actions(self):
         run = self.make_run()
+        run.target=replace(TERRARIA,exe="/bin/fixture")
+        run.seconds=8
         win = Mock(held=set(), request_help=False)
         win.set_keys.side_effect = lambda keys: win.held.update(keys)
         win.release.side_effect = win.held.clear
-        image = np.random.default_rng(1).integers(0, 255, (200, 300, 3), np.uint8)
+        image = np.random.default_rng(1).integers(0, 120, (200, 300, 3), np.uint8)
         def frame():
             # The simulated world changes on input, regardless of preview rate.
             if win.frame.call_count == 1:
@@ -166,33 +171,18 @@ class Tests(unittest.TestCase):
                 raise item
             return item
 
-        def synchronous(fn, *args):
-            result = autoplay.queue.Queue()
-            try:
-                result.put(fn(*args))
-            except Exception as exc:
-                result.put(exc)
-            return result
-
-        def tick(when):
-            run.held_until = 0
-            run.guard()
-
         with patch.object(autoplay, "GameWindow", return_value=win), patch.object(
                 autoplay, "warm", return_value=(Mock(), "test")), patch.object(
-                autoplay, "task", synchronous), patch.object(autoplay, "decide", response), patch.object(
-                run, "tick", tick):
+                autoplay, "decide", response):
             run.run()
         self.assertEqual([c.args[0] for c in win.set_keys.call_args_list], [{"d"}, {"a"}])
         self.assertEqual(sum("Input paused" in msg for msg in self.log[:5]), 1)
         self.assertIn("Gameplay confirmed. Resuming.", self.log)
         self.assertFalse(win.held)
-        self.assertTrue(run.outcomes.path.exists())
-        saved = json.loads(run.outcomes.path.read_text())
-        self.assertEqual(next(iter(saved.values())), {"right|none": 1})
+        # Inverting pixels and an uncorroborated model claim cannot earn a reward.
+        self.assertEqual(run.outcomes.changes,0)
         with closing(sqlite3.connect(self.root / "rewards.db")) as db:
-            self.assertEqual(db.execute("SELECT action, reward FROM rewards").fetchall(),
-                             [("right|none", 5)])
+            self.assertEqual(db.execute("SELECT action, reward FROM rewards").fetchall(), [])
 
     def test_f8_during_wait_stops_and_releases(self):
         run = self.make_run()
@@ -380,8 +370,10 @@ class Tests(unittest.TestCase):
         self.assertIsNone(response(scene, moved, "right"))
 
     def test_active_controller_four_hour_virtual_clock(self):
-        # Run the real capture, validation, key scheduling, review, and release
-        # loop. Advance virtual time in tick and supply deterministic decisions.
+        # Drive the real input worker directly with virtual frame timestamps.
+        from gamesight import motion, realtime
+        from gamesight.profiles import View
+        from gamesight.reflex import Intent
         target = replace(TERRARIA, exe="/bin/fixture", kind="Fixture")
         run = Run(target, LAYOUT, "play", "explore", 14400, False, self.log.append,
                   self.stop, Timeline(5))
@@ -415,27 +407,23 @@ class Tests(unittest.TestCase):
         run.win.frame = lambda: image
         decision = Decision("world", "right", "none", "hold")
 
-        def tick(when):
-            if run.win.held:
-                clock.now = run.held_until
-                run.guard()
-            clock.now = when
-            run.guard()
-
-        def inference(*args):
-            clock.now += 2.35
-            return NS(empty=lambda: False, get_nowait=lambda: decision)
-
-        run.tick = tick
-        with patch.object(autoplay, "time", clock), patch.object(
-                autoplay, "task", inference), patch("gamesight.frames.time", clock):
-            try:
-                with self.assertRaisesRegex(Stop, "Session complete"):
-                    run.drive(None, LAYOUT.memory(target))
-            finally:
-                if run.win.held:
-                    run.win.release()
-                run.rewards.db.close()
+        run.history=motion.History()
+        memory=LAYOUT.memory(target)
+        run.outcomes=Outcomes(memory,"session")
+        pipeline=realtime.Pipeline(run,None,memory,"test")
+        intent=Intent(decision,"Route",30,"open")
+        with patch.object(autoplay,"time",clock),patch.object(realtime,"time",clock):
+            with self.assertRaisesRegex(Stop,"Session complete"):
+                while True:
+                    run.guard()
+                    run.timeline.image(image,started=clock.now)
+                    v=pipeline.latest=View(run.timeline.latest(),"test",active=True)
+                    pipeline.execute(v,0,intent,0)
+                    pipeline.sent.get_nowait()
+                    clock.now=run.held_until
+                    run.guard()
+                    pipeline.release()
+                    clock.now+=2.35
         self.assertGreaterEqual(run.sent, 4799)
         self.assertEqual(run.win.releases, run.sent)
         self.assertTrue(all(abs(elapsed - 0.56) < 0.001 for elapsed in run.win.elapsed))

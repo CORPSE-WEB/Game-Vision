@@ -1,0 +1,2 @@
+# Optional CPU execution for trusted custom YOLOX detectors in the isolated Lab.
+onnxruntime>=1.20,<2

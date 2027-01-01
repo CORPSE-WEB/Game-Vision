@@ -13,3 +13,4 @@
 !smoke.py
 !LICENSE
 !verify_gameplay.py
+!verify_latency.py

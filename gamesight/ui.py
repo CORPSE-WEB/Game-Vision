@@ -79,7 +79,7 @@ class Dashboard:
         self.route = tk.StringVar(value="Auto")
         self.question = tk.StringVar()
         self.video = tk.StringVar()
-        self.research_auto = tk.BooleanVar(value=True)
+        self.research_auto = tk.BooleanVar(value=False)
         self.control_origin="Select a game"
         self.pending_guide=None
         self.plan_name=""
@@ -576,7 +576,7 @@ class Dashboard:
             title("Game research")
             field("Public game name", self.game_name)
             field("Expert YouTube video ID · optional", self.video)
-            auto = tk.Checkbutton(p, text="Research on selection and during Play",
+            auto = tk.Checkbutton(p, text="Research on selection (uses internet)",
                 variable=self.research_auto, bg=PANEL, fg=TEXT, selectcolor=WELL)
             auto.pack(anchor="w")
             self.control.append(auto)
@@ -796,7 +796,7 @@ class Dashboard:
         if custom in ("play","step") and not local_demo:
             from tkinter import messagebox
             if not messagebox.askyesno("Game permission",
-                "Is this session offline or explicitly open to bots? Choose No for observation only.",
+                "Is this single-player, private testing, or explicitly open to bots? Choose No for observation only.",
                 default="no"):
                 if custom == "step":
                     return
@@ -808,7 +808,6 @@ class Dashboard:
         if mode=="research" and public:
             self.pending_guide=(self.selected,public)
         video = self.video.get().strip()
-        live_study = self.research_auto.get() and mode == "autoplay" and bool(public)
         route, question, key = self.route.get(), self.question.get().strip(), self.chat_key()
         history = self.chat_log.get(key,"")
         if mode == "chat":
@@ -928,8 +927,6 @@ class Dashboard:
                             game.learn_manual=auto_learning
                             game.lab_enabled=lab_enabled
                             game.demo_controller=demo
-                            if live_study and not demo:
-                                game.research_request = (public, video)
                             if demo and background:
                                 game.demo_pipe=self.demo.stdin
                             game.run()

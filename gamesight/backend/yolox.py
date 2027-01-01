@@ -53,7 +53,30 @@ class Detector:
             )
         ):
             raise ValueError("Invalid class names")
-        self.net = cv2.dnn.readNetFromONNX(str(path))
+        import os
+
+        self.runtime = None
+        if os.getenv("GV_ONNX_RUNTIME") == "1":
+            try:
+                import onnxruntime as ort
+
+                ort.disable_telemetry_events()
+                settings = ort.SessionOptions()
+                settings.intra_op_num_threads = 1
+                settings.inter_op_num_threads = 1
+                self.runtime = ort.InferenceSession(
+                    str(path), settings, providers=["CPUExecutionProvider"]
+                )
+                self.input_name = self.runtime.get_inputs()[0].name
+            except Exception as exc:
+                import logging
+
+                self.runtime = None
+                logging.getLogger(__name__).warning(
+                    "ONNX Runtime unavailable (%s), using OpenCV", type(exc).__name__
+                )
+        if self.runtime is None:
+            self.net = cv2.dnn.readNetFromONNX(str(path))
 
     def __call__(self, frame):
         import cv2
@@ -66,5 +89,10 @@ class Detector:
             frame, (max(1, round(w * ratio)), max(1, round(h * ratio)))
         )
         canvas[: resized.shape[0], : resized.shape[1]] = resized
-        self.net.setInput(cv2.dnn.blobFromImage(canvas))
-        return decode(self.net.forward(), self.names, frame.shape)
+        blob = cv2.dnn.blobFromImage(canvas)
+        if self.runtime is not None:
+            predictions = self.runtime.run(None, {self.input_name: blob})[0]
+        else:
+            self.net.setInput(blob)
+            predictions = self.net.forward()
+        return decode(predictions, self.names, frame.shape, threshold=0.8)

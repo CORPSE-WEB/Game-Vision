@@ -111,3 +111,26 @@ def response(before, after, move, player=None, scrolling=False):
     if abs(estimates[0] - estimates[1]) > 1.5:
         return None
     return "terrain" if all(shift * dx < -0.75 for shift in estimates) else "no match"
+
+
+def scroll(before, after, direction):
+    """Consensus of textured ground patches. Allow vertical travel during a jump."""
+    if direction not in ("left","right"):
+        return None
+    offsets=[]
+    for x in (48,88,200,240):
+        ref=before[42:88,x:x+30]
+        if ref.std()<10:
+            continue
+        match=cv2.matchTemplate(after[:,x-36:x+66],ref,cv2.TM_CCOEFF_NORMED)
+        _,confidence,_,(u,v)=cv2.minMaxLoc(match)
+        if confidence>.72:
+            offsets.append((x,u-36,v-42))
+    # Opposite sides must agree. Ignore scrolling UI, isolated actors and parallax.
+    for x,dx,dy in offsets:
+        if x<160 and any(u>=160 and abs(dx-a)<=2 and abs(dy-b)<=2 for u,a,b in offsets):
+            if abs(dx)<=1 and abs(dy)<=1:
+                return "stationary"
+            if dx*(1 if direction=="left" else -1)>=2:
+                return "terrain"
+    return None

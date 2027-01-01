@@ -1,5 +1,7 @@
 # Game Vision 2.0 local development report
 
+> Historical report. See [the current real-time controller](REALTIME.md) for updated behavior, setup and measurements.
+
 This is an incremental experimental release. The primary controller remains the existing scene model or Beacon Run tracker. No existing model, profile, example store or session database was removed.
 
 ## Start and use

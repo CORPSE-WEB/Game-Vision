@@ -97,6 +97,7 @@ class Timing:
 
         self.rows = deque(maxlen=300)
         self.predictions = deque(maxlen=300)
+        self.inference = deque(maxlen=120)
         self.misses = self.expired = self.dropped = 0
 
     def add(self, source, start, infer, dispatch, live):
@@ -116,6 +117,8 @@ class Timing:
         stats = np.percentile(times, [50, 95, 99], axis=0).T
         pred = list(self.predictions)
         extra = []
+        if self.inference:
+            extra.append(f"Last strategy request {self.inference[-1]:.2f} s")
         if len(pred) > 1:
             extra = [
                 f"Policy {(len(pred)-1)/max(.001,pred[-1][0]-pred[0][0]):.1f} fresh/s · {self.misses} missed"

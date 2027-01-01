@@ -55,7 +55,7 @@ class Timeline:
         start = started if started is not None else time.monotonic()
         h, w = bgr.shape[:2]
         width = min(w, 640)
-        small = cv2.resize(
+        small = bgr if width == w else cv2.resize(
             bgr, (width, round(width * h / w)), interpolation=cv2.INTER_AREA
         )
         ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 78])

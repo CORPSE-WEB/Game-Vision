@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Split live capture, OpenCV perception, decisions, input, strategy and journal work. Discard stale frames, cancel obsolete holds and keep input independent of local model latency.
+- Added configurable visual and reward profiles, stationary Terraria HUD recognition, simultaneous keyboard and mouse actions, obstacle recovery and bounded outcome replay. See [architecture and benchmarks](REALTIME.md).
+- Added a separate input release process, late target checks, crash tests and a reproducible delayed-strategy benchmark. Closed SQLite readers and bounded retained history.
+- Made online research opt-in outside Play. Added optional CPU ONNX Runtime support for the isolated Lab and a backup retention switch.
+
+### Previous changes
+
 - Added [local 2.0 experiments and benchmark details](GAME_VISION_2.md). Preserve waits, normalize outcomes, review during holds and pause on focus loss.
 - Added sampled per-profile series, GRU and inverse training, offline video estimates, optional decoded YOLOX exports and lab controls.
 - Added per-action session history and mean and p95 latency reports.

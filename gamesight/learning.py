@@ -43,7 +43,7 @@ class Lessons:
 
 
 class Outcomes:
-    """Use model-assessed progress in similar scenes. Never promote motion alone."""
+    """Store bounded estimates by objective, layout and visual scene."""
 
     def __init__(self, memory, goal_id):
         self.path = memory.path.with_suffix(".outcomes.json")
@@ -75,6 +75,8 @@ class Outcomes:
             -6, min(6, int(row.get(move, 0)) + (1 if outcome == "progress" else -1))
         )
         self.changes += 1
+        while len(self.rows)>4096:
+            self.rows.pop(next(iter(self.rows)))
 
     def blocked(self, key, action):
         return self.rows.get(key, {}).get(action, 0) <= -2

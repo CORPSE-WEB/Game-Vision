@@ -147,6 +147,37 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             until(lambda:app.worker is None,5)
             assert "Sent d for one step" in app.log.get("1.0","end"),app.log.get("1.0","end")
             print("Foreground test step verified")
+            # Hard exit with a confirmed chord and a mouse button down. The independent
+            # guard owns no press capability and must release both on pipe EOF.
+            from Xlib import X, display, XK
+            from contextlib import closing
+            subprocess.run(["xdotool","windowfocus",str(xid),"mousemove","--window",str(xid),"390","250"],check=True)
+            hard_exit = """
+import os, sys, time, threading
+from gamesight.controls import GameWindow, Mapping, windows
+from gamesight.autoplay import Run, Decision
+from gamesight.frames import Timeline
+from Xlib import X
+t = next(t for t in windows() if t.xid==int(sys.argv[1]) and t.pid==int(sys.argv[2]) and t.title=="Beacon Run")
+m = Mapping.preset("WASD")
+r = Run(t,m,"play","test",5,True,lambda _:None,threading.Event(),Timeline())
+r.win=GameWindow(t,m,True)
+r.win.enable_watch(r.stop)
+r.act(Decision("guard","right","click","hold",50,50),"Test",("jump",))
+keys=r.win.d.query_keymap()
+assert all(keys[k//8] & (1<<(k%8)) for k in [r.win.codes["d"],r.win.codes["space"]])
+assert r.win.win.query_pointer().mask & X.Button1Mask
+os._exit(42)
+"""
+            with closing(display.Display()) as conn:
+                child=subprocess.run([sys.executable,"-B","-c",hard_exit,str(xid),str(app.demo.pid)],timeout=8)
+                assert child.returncode==42
+                codes=[conn.keysym_to_keycode(XK.string_to_keysym(k)) for k in ("d","space")]
+                def released():
+                    keys=conn.query_keymap()
+                    return not any(keys[k//8] & (1<<(k%8)) for k in codes) and not conn.screen().root.query_pointer().mask & X.Button1Mask
+                until(released,1)
+            print("Crash release verified for movement, jump and mouse button")
             if os.environ.get("GV_FULL_RUN")=="1":
                 app.length.set("30 sec")
                 app.start("autoplay")

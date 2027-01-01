@@ -4,9 +4,9 @@ import time
 from contextlib import closing
 from . import storage
 
-def connect():
+def connect(*, transfer=False):
     storage.DATA.mkdir(parents=True,exist_ok=True,mode=0o700)
-    db=sqlite3.connect(storage.DATA/"sessions.sqlite")
+    db=sqlite3.connect(storage.DATA/"sessions.sqlite",check_same_thread=not transfer,timeout=1)
     db.executescript("""
     CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, game TEXT, goal TEXT,
         started REAL, status TEXT, actions INTEGER DEFAULT 0, progress INTEGER DEFAULT 0,
@@ -30,7 +30,7 @@ def connect():
 class Coach:
     def __init__(self,slug,goal,profile,record=False):
         self.record=record
-        self.db=connect()
+        self.db=connect(transfer=True)
         self.db.execute("UPDATE sessions SET status='Interrupted' WHERE status='Running'")
         self.id=self.db.execute("INSERT INTO sessions(game,goal,started,status) VALUES(?,?,?,'Running')",
                                 (slug,goal[:300],time.time())).lastrowid

@@ -172,6 +172,9 @@ def observe(game):
             custom = Detector(Path(game[6:]))
         except Exception as exc:
             print("ERROR YOLOX unavailable " + str(exc)[:120], flush=True)
+    import time
+
+    next_ocr = 0.0
     anchors = {}
     for line in sys.stdin:
         try:
@@ -184,6 +187,10 @@ def observe(game):
                     print("ERROR YOLOX disabled " + str(exc)[:120], flush=True)
                     custom = None
                     continue
+            if custom is not None and time.monotonic() < next_ocr:
+                print("GV " + json.dumps(boxes[:20]), flush=True)
+                continue
+            next_ocr = time.monotonic() + 1.5
             result = engine(frame)
             # Keep only gameplay vocabulary. Never forward chat or arbitrary screen text.
             for word, points, score in zip(

@@ -1,5 +1,6 @@
 """Local-only time series. The training interpreter never receives an input device."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -87,7 +88,7 @@ def durations(path, exclude):
 
     spans = defaultdict(list)
     last = None
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db:
         for session, t, action in db.execute(
             "SELECT session,t,action FROM samples WHERE source IN ('teach','verified') ORDER BY id"
         ):
@@ -166,7 +167,7 @@ class Policy:
 
 
 def sequences(path, inverse):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db:
         rows = db.execute("""SELECT session,t,state,action,pointer FROM samples
           WHERE source IN ('teach','verified','fixture') ORDER BY id""")
         buf = []

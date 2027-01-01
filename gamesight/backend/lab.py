@@ -21,7 +21,7 @@ class Observer:
         self.timeline = timeline
         self.tell = tell
         self.next_at = 0.0
-        self.boxes = []
+        self.interval = 0.10 if game.startswith("yolox:") else 1.5
         self.jobs = queue.Queue(1)
         self.stopped = threading.Event()
         self.process = subprocess.Popen(
@@ -70,11 +70,12 @@ class Observer:
     def hints(self, frame):
         now = time.monotonic()
         if now >= self.next_at and self.thread.is_alive():
-            self.next_at = now + 1.5
+            self.next_at = now + self.interval
             try:
-                self.jobs.put_nowait((frame.start, frame.jpg))
-            except queue.Full:
+                self.jobs.get_nowait()
+            except queue.Empty:
                 pass
+            self.jobs.put_nowait((frame.start, frame.jpg))
         stamp, boxes = getattr(self.timeline, "lab_overlay", (0, []))
         if now - stamp > 2.5 or not boxes:
             return ""

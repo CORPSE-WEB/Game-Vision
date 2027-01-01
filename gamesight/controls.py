@@ -346,12 +346,23 @@ class GameWindow(Window):
             self.read_only = False
             self.move_keys = ()
         self.permitted = {frozenset(keys) for keys in layout.actions.values()}
+        if not self.background:
+            for button in ("attack", "interact"):
+                if "jump" in layout.buttons and button in layout.buttons:
+                    self.permitted.update(
+                        frozenset((*keys,*layout.buttons["jump"],*layout.buttons[button]))
+                        for keys in layout.moves.values())
         self.client = self.d.create_resource_object("window", target.xid)
         if not target.same_selection(inspect_window(self.d, self.client)):
             self.close()
             raise WindowChanged("Game window changed. Refresh and select it again.")
 
     def check(self):
+        if getattr(self,"watch",None):
+            self.watch.check()
+        if getattr(self,"pressed",False) and not self.pointer_over_game():
+            self.release()
+            raise FocusAway()
         if not self.background:
             try:
                 return super().check()
@@ -452,8 +463,8 @@ class GameWindow(Window):
         return (pos.win_x,pos.win_y,geom.width,geom.height,(pos.mask>>8)&7)
 
     def enable_watch(self, stop):
-        from .watch import Watch
-        self.watch=Watch(stop)
+        from .watch import CrashGuard
+        self.watch=CrashGuard()
 
     def close(self):
         try:
@@ -470,11 +481,14 @@ class GameWindow(Window):
 
     def release(self):
         watch=getattr(self,"watch",None)
-        if watch:
-            watch.cancel()
         self.release_button()
         if not self.direct:
-            return super().release()
+            super().release()
+            if watch:
+                watch.cancel()
+            return
+        if watch:
+            watch.cancel()
 
         same = self.selected.same(inspect_window(self.d, self.client))
         for key in list(self.held):

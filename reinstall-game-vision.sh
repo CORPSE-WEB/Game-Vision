@@ -39,5 +39,7 @@ desktop-file-validate "$HOME/.local/share/applications/local-game-vision.desktop
     "$python" -B -c 'import gamesight.autoplay, gamesight.continuous, gamesight.ui, gamesight.development'
     "$python" -B game_vision.py --help >/dev/null
 )
-"$python" -B -m gamesight.backend.maintenance
+if [[ "${GV_KEEP_BACKUPS:-0}" != 1 ]]; then
+    "$python" -B -m gamesight.backend.maintenance
+fi
 printf '%s\n' 'Upgrade and data checks finished. Reopen Game Vision from Applications.'

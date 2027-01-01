@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from contextlib import closing, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -32,7 +32,7 @@ class RewardMemory:
     def __init__(self):
         path = storage.DATA / "rewards.db"
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=1)
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS rewards "
             "(game TEXT, scene TEXT, action TEXT, "
@@ -40,12 +40,15 @@ class RewardMemory:
         )
         self.db.commit()
 
-    def record(self, game, scene, action, event):
-        reward = REWARDS.get(event, 0)
+    def record(self, game, scene, action, event, reward=None):
+        if reward is None:
+            reward = REWARDS.get(event, 0)
         self.db.execute(
             "INSERT INTO rewards VALUES (?, ?, ?, ?, ?)",
             (game, scene, action, event, reward)
         )
+        if self.db.execute("SELECT last_insert_rowid()").fetchone()[0] % 512==0:
+            self.db.execute("DELETE FROM rewards WHERE rowid <= (SELECT rowid FROM rewards ORDER BY rowid DESC LIMIT 1 OFFSET 100000)")
         self.db.commit()
         return reward
 
@@ -89,9 +92,8 @@ def pop(result):
 
 
 def warm():
-    ai = models.client(60)
+    ai = models.client(10)
     model = models.select(ai, "vision")
-    ai.generate(model=model, keep_alive="15m", options={"num_ctx": 4096})
     return ai, model
 
 
@@ -252,46 +254,27 @@ class Run:
         self.next_preview=started+max(1/self.capture_fps,elapsed*1.25)
         return frame, self.timeline.latest()
 
-    def animate_hold(self, until):
-        """Refresh during an action, leaving time for the next control deadline."""
-        if not getattr(self,"_managed",False):
-            self.tick(until)
-            return
-        while True:
-            self.guard()
-            now=time.monotonic()
-            deadline=min(until,self.held_until) if self.win.held else until
-            if now>=until:
-                return
-            due=max(now,self.next_preview)
-            if due+self.capture_cost+.002>=deadline:
-                self.tick(deadline)
-                continue
-            if due>now:
-                self.tick(due)
-                continue
-            try:
-                self.capture()
-            except TransientView as exc:
-                self.win.release()
-                self.track=self.last_move=self.last_scene=None
-                self.tell(f"Preview paused · {exc}")
-                self.tick(until)
-                return
-
-    def act(self, d, source):
+    def act(self, d, source, extra=(), *, valid=None):
         self.guard()
+        if valid is not None and not valid():
+            return False
         if d.button in POINTER and not self.mouse:
             raise Stop("Mouse input is disabled.")
         keys = set(self.allowed.moves[d.direction])
         if d.button not in POINTER:
             keys.update(self.allowed.buttons[d.button])
-        label = d.label()
+        for name in extra:
+            if name != "jump" or d.button not in ("attack", "click", "interact"):
+                raise Stop("Unsupported control combination")
+            keys.update(self.allowed.buttons[name])
+        label = " + ".join((d.label(), *extra))
         self.timeline.detail = source + " · " + label + " · " + d.evidence[:65]
         self.previous = label
         self.last_move = (
             self.layout.pack(d.direction, d.button) if keys or d.button in POINTER else None
         )
+        if extra:
+            self.last_move += "+" + "+".join(extra)
         if d.button=="click":
             self.last_move += f"@{d.x//10},{d.y//10}/{d.duration}"
         if self.live:
@@ -299,18 +282,21 @@ class Run:
                 self.win.release_button()
             if self.win.held and not keys:
                 self.win.release()
-            if d.button in POINTER and self.outcomes:
+            if d.button in POINTER and self.outcomes and not getattr(self, "pipeline", None):
                 self.outcomes.moves.add(self.last_move)
+            if keys or d.button in POINTER:
+                self.held_until = time.monotonic() + HOLD[d.duration]
+                watch = getattr(self.win, "watch", None)
+                if watch and isinstance(getattr(self.win,"codes",None),dict):
+                    watch.arm(self.held_until,[self.win.codes[k] for k in keys | self.win.held],d.button=="click")
+            if keys:
+                self.win.set_keys(keys)
             if d.button in POINTER:
-                if d.button=="click" and d.duration=="hold":
+                if d.button=="click" and (d.duration=="hold" or getattr(self,"pipeline",None)):
                     self.held_until=time.monotonic()+HOLD[d.duration]
                     self.win.pointer(d.button,d.x,d.y,hold=True)
                 else:
                     self.win.pointer(d.button, d.x, d.y)
-            if keys:
-                self.guard()
-                self.held_until = time.monotonic() + HOLD[d.duration]
-                self.win.set_keys(keys)
             if keys or d.button in POINTER:
                 self.sent += 1
                 watch=getattr(self.win,"watch",None)
@@ -381,7 +367,7 @@ class Run:
             if teach and memory.seen > initial:
                 memory.save()
                 self.tell(
-                    f"Learned {memory.seen - initial} examples · {memory.count} saved for this layout."
+                    f"Recorded {memory.seen - initial} examples · {memory.count} saved for this layout."
                 )
 
     def lookup(self, topic, manual=False):
@@ -554,14 +540,14 @@ class Run:
         from . import motion
         self.history=motion.History()
         self.timeline.motion=self.history
-        self.start_study()
         self.inference = None
         try:
             while True:
                 try:
-                    if (self.live and not (self.background or self.first_person or self.demo_controller or self.target.browser)
-                            and (memory.count>=5 or self.fast is not None)):
-                        return motion.play(self,ai,memory,model)
+                    if self.live and not self.demo_controller:
+                        from .realtime import Pipeline
+                        self.pipeline = Pipeline(self, ai, memory, model)
+                        return self.pipeline.play()
                     return self._play_steps(ai,memory,model)
                 except ManualInput as cause:
                     self.history.progress(time.monotonic())
@@ -586,6 +572,12 @@ class Run:
         from .temporal import Dataset, features
         sequence=deque(maxlen=600)
         samples=Demonstration()
+        detector=None
+        if self.live and not self.demo_controller and getattr(self, "pipeline", None):
+            from .profiles import Detector
+            profile=self.pipeline.profile
+            if profile.kind != "generic":
+                detector=Detector(profile)
         next_sample=0.0
         review=None
         blocked=False
@@ -598,14 +590,14 @@ class Run:
                         self.inference is None or not self.inference.empty()):
                     self.inference = None
                     if samples.first is not None and not blocked:
-                        if not self.demo_controller and self.manual_ai is not None and review is None:
+                        if detector is None and not self.demo_controller and self.manual_ai is not None and review is None:
                             self.tell("Checking the demonstration for active gameplay…")
                             review=task(confirm_demo,self.manual_ai,self.manual_model,samples.first,samples.latest,self.first_person)
                             continue
                         if review is not None and review.empty():
                             self.stop.wait(.03)
                             continue
-                        verified=self.demo_controller
+                        verified=self.demo_controller or bool(detector and detector.stable >= 2)
                         if review is not None:
                             try:
                                 verified=pop(review)
@@ -619,7 +611,7 @@ class Run:
                                         series.append(vec,label,t,result={"correcting":prior_action})
                             if count and prior_action and prior_action != samples.rows[0][1]:
                                 self.tell(f"Takeover · AI {prior_action} · demonstrated {samples.rows[0][1]}")
-                            self.tell(f"Learned {count} manual examples · {self.manual_memory.count} available")
+                            self.tell(f"Recorded {count} manual examples · {self.manual_memory.count} available")
                         else:
                             self.tell("Skipped demonstration · gameplay was not confirmed.")
                     self.tell("AI resumed · Checking the current view.")
@@ -627,6 +619,8 @@ class Run:
             except FocusAway:
                 since=None
                 blocked=True
+                if detector:
+                    detector.reset()
             except ManualInput:
                 if review is not None:
                     # Keep the samples and review the extended demonstration on release.
@@ -651,6 +645,11 @@ class Run:
                             if samples.first is None:
                                 self.tell("Watching manual gameplay · Learning mapped keys and timing")
                             self.timeline.image(frame,"Manual demonstration · "+action,held)
+                            if detector:
+                                view=detector.inspect(frame,self.timeline.latest(),"manual")
+                                if view.unsafe or not view.active:
+                                    blocked=True
+                                    continue
                             samples.observe(frame,action,now,self.timeline.latest().jpg)
                             sequence.append((now,features(frame),action))
                     except (ManualInput,TransientView,GameplayUncertain):
@@ -1011,9 +1010,9 @@ class Run:
             self.tick(time.monotonic() + .5)
             self.guard()
             self.held_until = time.monotonic() + HOLD["step"]
-            self.win.set_keys(set(keys))
             if getattr(self.win,"watch",None) and isinstance(self.win.codes,dict):
                 self.win.watch.arm(self.held_until,[self.win.codes[k] for k in keys],False)
+            self.win.set_keys(set(keys))
             self.sent += 1
             self.tick(self.held_until)
         except ManualInput:
@@ -1027,7 +1026,7 @@ class Run:
                                 foreground=not self.background)) as win:
             self.win = win
             win.require_focus = not self.demo_controller
-            if self.live and not self.background and not self.demo_controller and hasattr(win,"enable_watch"):
+            if self.live and not self.demo_controller and hasattr(win,"enable_watch"):
                 win.enable_watch(self.stop)
             if self.mode == "step":
                 return self.test_step()
@@ -1071,6 +1070,10 @@ class Run:
                     self.timeline.deadline = self.end
                     self.drive(None,memory)
                     return
+                if self.live:
+                    self.end = time.monotonic() + self.seconds
+                    self.timeline.deadline = self.end
+                    return self.drive(None, memory, None)
                 for attempt in range(3):
                     ready = task(warm)
                     while ready.empty():
