@@ -38,3 +38,4 @@ __pycache__/
 *.bundle
 !/verify_endurance.py
 !/GAME_VISION_2_1.md
+!/verify_offline.py

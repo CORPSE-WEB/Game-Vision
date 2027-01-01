@@ -65,16 +65,21 @@ class Tests(unittest.TestCase):
         win.frame.return_value = np.random.default_rng(5).integers(0,255,(200,300,3),np.uint8)
         win.set_keys.side_effect = lambda keys: self.stop.set()
         run = self.make_run(background=True)
-        # Random pixels do not pass the Terraria HUD gate. Use the generic profile here.
+        # The generic controller requires a strong local scene match.
         run.target=replace(TERRARIA,exe="/bin/fixture")
         run.seconds=3
+        from gamesight.backend.lessons import features
+        memory=LAYOUT.memory(run.target)
+        for _ in range(5):
+            memory.add(features(win.frame.return_value),"right|jump",1)
+        memory.save()
         with patch.object(autoplay, "GameWindow", return_value=win), patch.object(
                 autoplay, "warm", return_value=(Mock(), "test")), patch.object(
                 Memory, "predict", return_value=("right|jump","hold")), patch.object(
                 autoplay, "confirm_demo", return_value=True) as verify, patch.object(
                 autoplay, "decide", side_effect=AssertionError("unexpected full planner")):
             run.run()
-        verify.assert_called_once()
+        verify.assert_not_called()
         win.set_keys.assert_called_once_with({"d"})
         self.assertEqual(run.sent, 1)
 
@@ -142,47 +147,41 @@ class Tests(unittest.TestCase):
                 parse(json.dumps(reply | change), LAYOUT, False)
         self.assertEqual(parse(json.dumps(reply), LAYOUT, False).direction, "right")
 
-    def test_repeated_uncertainty_and_blank_then_multiple_actions(self):
-        run = self.make_run()
+    def test_blank_menu_and_unrecognized_generic_never_use_model_permission(self):
+        run=self.make_run()
         run.target=replace(TERRARIA,exe="/bin/fixture")
-        run.seconds=8
-        win = Mock(held=set(), request_help=False)
-        win.set_keys.side_effect = lambda keys: win.held.update(keys)
-        win.release.side_effect = win.held.clear
-        image = np.random.default_rng(1).integers(0, 120, (200, 300, 3), np.uint8)
+        run.seconds=2
+        win=Mock(held=set(),pressed=False,request_help=False)
+        win.set_keys.side_effect=lambda keys: setattr(win,"held",set(keys))
+        win.release.side_effect=lambda: win.held.clear()
+        image=np.full((200,300,3),120,np.uint8)
+        storage.atomic(run.target.settings.with_suffix(".realtime.json"),dict(
+            colors={"player":[200,40,41],"hud":[10,150,199],"menu":[90,90,200]},route="right"))
         def frame():
-            # The simulated world changes on input, regardless of preview rate.
-            if win.frame.call_count == 1:
+            n=win.frame.call_count
+            if n==1:
                 raise TransientView("blank")
-            return 255-image if win.set_keys.call_count == 1 else image
-
-        win.frame.side_effect = frame
-        actions = iter([GameplayUncertain("menu"), GameplayUncertain("uncertain"),
-                        Decision("world", "right", "none", "tap"),
-                        Decision("world", "left", "none", "tap", outcome="progress",
-                                 reward_event="progress")])
-
-        def response(*args):
-            item = next(actions, None)
-            if item is None:
+            sample=image.copy()
+            if n>=6:
+                sample[80:95,80:95]=[200,40,41]
+                sample[10:25,20:35]=[10,150,199]
+            if 6<=n<10 or n>=22:
+                sample[60:80,230:250]=[90,90,200]
+            if n==32:
                 self.stop.set()
-                raise GameplayUncertain("end of test")
-            if isinstance(item, Exception):
-                raise item
-            return item
-
-        with patch.object(autoplay, "GameWindow", return_value=win), patch.object(
-                autoplay, "warm", return_value=(Mock(), "test")), patch.object(
-                autoplay, "decide", response):
+            return sample
+        win.frame.side_effect=frame
+        with patch.object(autoplay,"GameWindow",return_value=win), patch.object(
+                autoplay, "warm") as warm, patch.object(
+                autoplay, "decide",return_value=Decision("world","left","none","tap")) as ai:
             run.run()
-        self.assertEqual([c.args[0] for c in win.set_keys.call_args_list], [{"d"}, {"a"}])
-        self.assertEqual(sum("Input paused" in msg for msg in self.log[:5]), 1)
-        self.assertIn("Gameplay confirmed. Resuming.", self.log)
+        warm.assert_not_called()
+        ai.assert_not_called()
+        self.assertEqual([c.args[0] for c in win.set_keys.call_args_list],[{"d"}])
         self.assertFalse(win.held)
-        # Inverting pixels and an uncorroborated model claim cannot earn a reward.
         self.assertEqual(run.outcomes.changes,0)
-        with closing(sqlite3.connect(self.root / "rewards.db")) as db:
-            self.assertEqual(db.execute("SELECT action, reward FROM rewards").fetchall(), [])
+        with closing(sqlite3.connect(self.root/"rewards.db")) as db:
+            self.assertEqual(db.execute("SELECT action,reward FROM rewards").fetchall(),[])
 
     def test_f8_during_wait_stops_and_releases(self):
         run = self.make_run()
@@ -455,9 +454,7 @@ class Tests(unittest.TestCase):
             np.testing.assert_array_equal(frames[0], expected)
 
     def test_beacon_controller_reaches_goal_using_pixels(self):
-        # Supply the same two marker labels at every decision. The production
-        # controller must locate the objects, choose a direction and move the
-        # original game through its keyboard callbacks. No model or desktop.
+        # A local profile and pixels are sufficient. No scripted model response.
         from verify_gameplay import SDLFixture, position
         with closing(SDLFixture()) as game:
             game.request_help = False
@@ -467,16 +464,20 @@ class Tests(unittest.TestCase):
             run.win = game
             run.end = time.monotonic() + 8
 
-            def scripted_labels(*args):
+            storage.atomic(game.target.settings.with_suffix(".realtime.json"),dict(
+                kind="generic",navigation="four_way",
+                colors=dict(player=[255,137,39],resource=[32,189,255])))
+            original=game.check
+            def check():
+                ok=original()
                 if game.game.count:
                     self.stop.set()
-                return Decision("blue and gold", "still", "none", "hold",
-                                player="blue", target="yellow")
-
+                return ok
             try:
-                with patch.object(autoplay, "decide", scripted_labels):
+                with patch.object(game,"check",check), patch.object(autoplay, "decide") as model:
                     with self.assertRaisesRegex(Stop, "Stopped"):
                         run.drive(None, LAYOUT.memory(game.target))
+                    model.assert_not_called()
                 final = position(game.frame())
                 self.assertEqual(game.game.count, 1)
                 self.assertGreater(final[0] - initial[0], 420)

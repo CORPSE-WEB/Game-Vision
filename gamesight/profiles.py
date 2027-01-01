@@ -383,6 +383,7 @@ class Detector:
         *,
         stamp=None,
         confidence=0.0,
+        familiar=False,
     ):
         rules = self.profile
         gray = cap.gray
@@ -509,7 +510,7 @@ class Detector:
                     diff[23:40, 61:74] > 30
                 )
                 motion = 9 <= near < 100 and cap.changed < 0.035
-        elif rules.kind == "platform":
+        elif rules.kind in ("platform", "generic"):
             world = bool(
                 player
                 and (
@@ -530,7 +531,12 @@ class Detector:
             )
             if points.get("health"):
                 life = round(points["health"][0])
-        unsafe |= death or (rules.kind != "generic" and not world)
+            if rules.kind == "generic":
+                if "hud" in rules.colors and "player" not in rules.colors:
+                    world = bool(points.get("hud") and points.get("health"))
+                if not rules.colors and familiar:
+                    world = True
+        unsafe |= death or not world
         if unsafe:
             self.reset()
         else:

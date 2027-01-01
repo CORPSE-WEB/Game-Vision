@@ -1,5 +1,6 @@
-"""A local, game-independent vision/controller loop with one inference in flight."""
+"""Local gameplay with independent input and optional offline model previews."""
 
+import os
 import json
 import sqlite3
 import hashlib
@@ -176,8 +177,7 @@ class Run:
         self.manual_memory = None
         self.learn_manual = True
         self.trial=None
-        self.manual_ai = None
-        self.manual_model = MODEL
+        self.language_enabled = os.getenv("GV_NO_LANGUAGE_MODELS") != "1"
         self.first_person = target.application.lower() in ("cs2","cs2.exe")
         if self.first_person:
             self.prompt_goal = "Counter-Strike 2 · " + self.goal
@@ -380,7 +380,7 @@ class Run:
                 )
 
     def lookup(self, topic, manual=False):
-        if not self.game or self.searching is not None:
+        if not self.language_enabled or not self.game or self.searching is not None:
             return
         now = time.monotonic()
         if now < self.cooldown and not manual:
@@ -395,7 +395,7 @@ class Run:
 
     def start_study(self):
         from . import research
-        if self.research_request and self.live and not self.demo_controller:
+        if self.language_enabled and self.research_request and self.live and not self.demo_controller:
             name, video = self.research_request
             self.tell(f"Live research · {name} · checking controls and expert videos")
             def study():
@@ -531,12 +531,12 @@ class Run:
                     self.tell("Loaded local game strategy.")
         except (OSError, ValueError, TypeError):
             self.tell("No compatible strategy loaded.")
-        if self.game:
+        if self.live and not self.language_enabled:
+            self.tell("Language models disabled · local gameplay only")
+        if self.game and self.language_enabled:
             self.tell(f"Local DeepSeek tips · {self.game} · F7 requests a tip")
 
         self.manual_memory=memory
-        self.manual_ai=ai
-        self.manual_model=model
         from .backend.lab import open_observer
         self.observer=open_observer(self)
         if self.temporal_enabled and not self.background and not self.first_person and not self.demo_controller:
@@ -591,33 +591,18 @@ class Run:
         if self.live and not self.demo_controller and getattr(self, "pipeline", None):
             from .profiles import Detector
             profile=self.pipeline.profile
-            if profile.kind != "generic":
-                detector=Detector(profile,self.target.slug)
+            detector=Detector(profile,self.target.slug)
         next_sample=0.0
-        review=None
         blocked=False
         while True:
             try:
                 self.guard()
                 if since is None:
                     since = time.monotonic()
-                if time.monotonic()-since >= .25 and (
-                        self.inference is None or not self.inference.empty()):
+                if time.monotonic()-since >= .25:
                     self.inference = None
                     if samples.first is not None and not blocked:
-                        if detector is None and not self.demo_controller and self.manual_ai is not None and review is None:
-                            self.tell("Checking the demonstration for active gameplay…")
-                            review=task(confirm_demo,self.manual_ai,self.manual_model,samples.first,samples.latest,self.first_person)
-                            continue
-                        if review is not None and review.empty():
-                            self.stop.wait(.03)
-                            continue
                         verified=self.demo_controller or bool(detector and detector.stable >= 2)
-                        if review is not None:
-                            try:
-                                verified=pop(review)
-                            except Exception as exc:
-                                self.tell("Could not verify demonstration · "+str(exc)[:100])
                         if verified:
                             count=samples.commit(self.manual_memory,time.monotonic())
                             if sequence and hasattr(self.manual_memory,"path"):
@@ -637,10 +622,6 @@ class Run:
                 if detector:
                     detector.reset()
             except ManualInput:
-                if review is not None:
-                    # Keep the samples and review the extended demonstration on release.
-                    self.inference=review
-                    review=None
                 since=None
                 now=time.monotonic()
                 if self.live and self.learn_manual and self.manual_memory is not None and now>=next_sample:
@@ -661,9 +642,17 @@ class Run:
                                 self.tell("Watching manual gameplay · Learning mapped keys and timing")
                             self.timeline.image(frame,"Manual demonstration · "+action,held)
                             if detector:
-                                view=detector.inspect(frame,self.timeline.latest(),"manual")
-                                if view.unsafe or not view.active:
+                                familiar = (
+                                    not (self.target.browser or self.first_person)
+                                    and detector.profile.kind == "generic"
+                                    and not detector.profile.colors
+                                    and self.manual_memory.recognizes(frame)
+                                )
+                                view=detector.inspect(frame,self.timeline.latest(),"manual",familiar=familiar)
+                                if view.unsafe:
                                     blocked=True
+                                    continue
+                                if not view.active:
                                     continue
                             samples.observe(frame,action,now,self.timeline.latest().jpg)
                             sequence.append((now,features(frame,True),action))
@@ -674,6 +663,8 @@ class Run:
             self.stop.wait(.015)
 
     def _review_frame(self, ai, memory, model, frame, capture, before, key):
+        if self.live:
+            raise Stop("Model reviews are available only in Preview.")
         example = memory.predict(frame)
         if example and example[0] not in self.allowed.actions:
             example = None
@@ -860,6 +851,8 @@ class Run:
         return None
 
     def _play_steps(self,ai,memory,model):
+        if self.live and not self.demo_controller:
+            raise Stop("Live gameplay requires the local controller.")
         demo_previous = None
         before = None
         reflex_until = 0

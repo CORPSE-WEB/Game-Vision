@@ -1,5 +1,6 @@
 """Single-producer latest-value pipelines. Only the session owner can send input."""
 
+import json
 import queue
 import threading
 import time
@@ -9,9 +10,7 @@ from contextlib import closing, nullcontext
 import cv2
 
 from . import tracking
-from .backend.vision import GameplayUncertain, RouteNotes
 from .controls import GameWindow
-from .frames import preview
 from .motion import Lane
 from .observe import FocusAway, Stop, TransientView
 from .profiles import Detector, Profile
@@ -22,111 +21,77 @@ MAX_FRAME = 0.10
 inference_slot = threading.Lock()
 
 
-def advise(ai, model, jpg, layout, goal, mouse, previous, notes, fps):
-    from .autoplay import decide
+def advise(ai, model, summary):
+    """Only compact, non-device objectives may cross the strategic boundary."""
+    from . import models
 
-    return decide(
+    result = models.vision_chat(
         ai,
-        preview(jpg, 512 if fps else 384),
-        layout,
-        goal,
-        mouse,
-        previous,
-        None,
-        RouteNotes(notes[:320]),
-        None,
-        model,
+        model=model,
+        messages=[
+            {
+                "role": "system",
+                "content": "Choose one long-term game objective. No input commands.",
+            },
+            {"role": "user", "content": summary},
+        ],
+        format={
+            "type": "object",
+            "properties": {
+                "objective": {"type": "string", "enum": ["explore", "gather"]}
+            },
+            "required": ["objective"],
+            "additionalProperties": False,
+        },
+        options={"num_ctx": 1024, "num_predict": 24, "temperature": 0},
+        keep_alive="15m",
     )
+    data = json.loads(result["message"]["content"])
+    if data not in ({"objective": "explore"}, {"objective": "gather"}):
+        raise ValueError("Invalid strategic objective")
+    return data["objective"]
 
 
 class Strategy:
-    """At most one local request. Only the policy worker reads results."""
+    """Optional background planning. No language-model call may authorize an action."""
 
     def __init__(self, r, ai, model):
-        self.r = r
-        self.ai, self.model = ai, model
+        self.r, self.ai, self.model = r, ai, model
         self.pending = self.origin = None
         self.due = self.failures = 0
-        self.disabled = False
+        self.disabled = not r.language_enabled
 
-    def request(self, v, notes):
-        from .autoplay import warm
+    def request(self, summary):
+        from . import models
+        from .coordinator import strategy_slot
 
         try:
-            from .coordinator import strategy_slot
-
             with strategy_slot():
-                return self.infer(v, notes, warm)
+                if self.model is None:
+                    self.ai = models.client(10)
+                    self.model = models.select(self.ai, "strategy")
+                return advise(self.ai, self.model, summary)
         finally:
             inference_slot.release()
-
-    def infer(self, v, notes, warm):
-        if self.model is None:
-            self.ai, self.model = warm()
-        if (
-            self.r.background
-            and v.example
-            and not self.r.first_person
-            and not self.r.target.browser
-            and self.previous is not None
-        ):
-            from .autoplay import verified_step
-
-            name = v.example[0].split("|")[0]
-            if name in ("left", "right", "up", "down"):
-                return verified_step(
-                    self.ai, self.model, self.previous.jpg, v.frame.jpg, name
-                )
-        return advise(
-            self.ai,
-            self.model,
-            v.frame.jpg,
-            self.r.allowed,
-            self.r.prompt_goal,
-            self.r.mouse,
-            self.r.previous,
-            notes,
-            self.r.first_person,
-        )
 
     def update(self, c, v):
         from .autoplay import task, pop
 
         r = self.r
+        if self.disabled or not c.profile.strategy or not r.practice or not c.flexible:
+            return
         now = time.monotonic()
-        if c.replan:
-            c.replan = False
-            self.due = min(self.due, now)
         if self.pending is not None:
             if self.pending.empty():
                 return
             pending, self.pending = self.pending, None
             r.timing.inference.append(now - self.started)
             try:
-                review = pop(pending)
-                self.failures = 0
-                if self.ai is not None:
-                    r.manual_ai, r.manual_model = self.ai, self.model
-                if c.accept(review, self.origin, v):
-                    if r.last_pause and not c.stalled:
-                        r.tell("Gameplay confirmed. Resuming.")
-                        r.last_pause = ""
-                    r.last_observation = review.evidence
-                    self.due = now + (
-                        5
-                        if v.active
-                        else 0.65 if r.first_person or r.target.browser else 1.5
-                    )
-                else:
+                suggestion = pop(pending)
+                if not c.accept(suggestion, self.origin, v):
                     r.timing.expired += 1
-                    self.due = now + 0.25
-            except GameplayUncertain as exc:
-                if self.origin.epoch == v.epoch and now - self.origin.frame.start <= 3:
-                    c.advice = None
-                    if not r.last_pause:
-                        r.tell("Input paused · " + str(exc)[:100])
-                    r.last_pause = str(exc)
-                self.due = now + 1
+                self.failures = 0
+                self.due = now + 10
             except Exception as exc:
                 self.failures += 1
                 self.disabled = any(
@@ -140,62 +105,36 @@ class Strategy:
                 )
                 self.due = now + min(60, 2 ** min(6, self.failures))
                 r.tell(
-                    "Local strategy unavailable · "
+                    "Strategy unavailable · "
                     + type(exc).__name__
-                    + (
-                        " · GPU memory limit, using vision rules"
-                        if self.disabled
-                        else " · retry scheduled"
-                    )
+                    + " · local gameplay continues"
                 )
         if (
-            v.unsafe
-            or (c.profile.kind != "generic" and not v.active)
+            self.disabled
             or now < self.due
-            or self.disabled
-            or not c.profile.strategy
-            or (c.stalled and (c.recovery >= 2 or c.blocked_reviews >= 2))
+            or not v.active
+            or v.unsafe
             or r.searching is not None
-            or (
-                v.active
-                and (c.route or c.resource_goal and v.resource)
-                and not c.stalled
-                and not r.practice
+        ):
+            return
+        summary = json.dumps(
+            dict(
+                goal=r.goal[:240],
+                notes=getattr(r, "guide_notes", "")[:120],
+                resource=bool(v.resource),
+                hazard=bool(v.enemy or v.incoming),
+                score=r.timing.reward,
             )
-        ):
-            return
-        if (
-            v.active
-            and v.example
-            and v.example[2] == "GRU"
-            and not c.stalled
-            and not r.practice
-        ):
-            return
+        )
         if not inference_slot.acquire(False):
             return
-        if c.stalled:
-            c.blocked_reviews += 1
         self.started = now
-        self.previous = None
-        if r.background and v.example:
-            frames = r.timeline.snapshot()
-            self.previous = next(
-                (f for f in reversed(frames) if 0 < v.frame.start - f.start <= 0.1),
-                None,
-            )
         self.origin = v
-        self.pending = task(
-            self.request,
-            v,
-            " ".join(
-                [
-                    getattr(r, "guide_notes", "")[:150],
-                    r.advice[:100],
-                    "Route blocked" if c.stalled else "",
-                ]
-            ),
-        )
+        try:
+            self.pending = task(self.request, summary)
+        except Exception:
+            inference_slot.release()
+            self.disabled = True
 
 
 class Pipeline:
@@ -318,11 +257,7 @@ class Pipeline:
                 r.observer.hints(cap)
             stamp, boxes = getattr(r.timeline, "lab_overlay", (0, []))
             scene = r.outcomes.context(image)
-            markers = (
-                tracking.objects(image)
-                if self.profile.kind == "generic" and len(r.allowed.moves) == 9
-                else {}
-            )
+            markers = tracking.objects(image) if self.controller.marker_goal else {}
             if self.detector.previous is not None and (
                 start - self.detector.previous.start > 0.15
                 or cv2.absdiff(self.detector.previous.gray, cap.gray).mean() > 40
@@ -353,6 +288,14 @@ class Pipeline:
                 except Exception as exc:
                     r.fast = None
                     r.tell("Temporal model disabled · " + type(exc).__name__)
+            # Gameplay recognition is entirely local. Never substitute a model
+            # response for missing calibration or an unfamiliar scene.
+            familiar = (
+                self.profile.kind == "generic"
+                and not self.profile.colors
+                and not (r.first_person or r.target.browser)
+                and self.memory.recognizes(image)
+            )
             v = self.detector.inspect(
                 image,
                 cap,
@@ -362,7 +305,19 @@ class Pipeline:
                 candidate,
                 stamp=stamp,
                 confidence=conf,
+                familiar=familiar,
             )
+            if not v.active and self.profile.kind == "generic" and not r.last_pause:
+                if v.unsafe:
+                    r.last_pause = (
+                        "Waiting for local gameplay cues · calibrate HUD or use Teach"
+                    )
+                    r.tell(r.last_pause)
+            elif v.active and r.last_pause.startswith(
+                "Waiting for local gameplay cues"
+            ):
+                r.last_pause = ""
+                r.tell("Local gameplay confirmed. Resuming.")
             if self.link is not None:
                 proposed = self.link.exchange(v, self.controller.actions)
                 if self.link.latency is not None:
@@ -478,7 +433,6 @@ class Pipeline:
                 penalty = self.profile.rewards[unassigned]
                 r.timing.setback(penalty)
                 self.record(self.event, v, unassigned, penalty)
-            self.strategy.update(c, v)
             intent = c.plan(v)
             # Revalidating on a new local view cannot refresh an older model
             # observation. Carry its original deadline through the input check.
@@ -495,6 +449,8 @@ class Pipeline:
             cost = time.monotonic() - now
             r.timing.predictions.append((now, cost))
             self.publish(self.commands, (v, gen, intent, cost))
+            # Advisory requests are optional and never precede publication.
+            self.strategy.update(c, v)
 
     def release(self):
         r = self.r

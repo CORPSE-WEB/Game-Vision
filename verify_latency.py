@@ -103,7 +103,7 @@ def exercise(seconds, delay):
             target,
             layout,
             "play",
-            "Explore right",
+            "auto",
             seconds,
             True,
             lambda _: None,

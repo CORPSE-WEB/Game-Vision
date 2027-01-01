@@ -107,6 +107,99 @@ class Local(unittest.TestCase):
 
 
 class Autonomy(Local):
+    def test_no_model_can_grant_control_wait_or_pick_a_key(self):
+        from gamesight import realtime
+
+        self.init("auto")
+        self.ctrl.plan(self.start)
+        for forbidden in (
+            Decision("attack", "left", "click", "hold"),
+            "wait",
+            "right",
+            "playing",
+            {"objective": "explore", "direction": "left"},
+        ):
+            self.assertFalse(self.ctrl.accept(forbidden, self.start, self.after()))
+        self.assertFalse(self.ctrl.accept("explore", self.start, self.after(3.1)))
+        self.assertFalse(self.ctrl.accept("gather", self.start, self.after(epoch=2)))
+        self.assertTrue(self.ctrl.accept("gather", self.start, self.after()))
+        self.assertEqual(self.ctrl.plan(self.after()).move.direction, "right")
+        self.assertIsNone(self.ctrl.plan(self.after(active=False)))
+        self.assertIsNone(self.ctrl.plan(self.after(unsafe=True)))
+        client = Mock()
+        client.chat.return_value = {
+            "message": {"content": '{"objective":"gather","button":"click"}'}
+        }
+        with self.assertRaises(ValueError):
+            realtime.advise(client, "test", "summary")
+        client.chat.return_value = {"message": {"content": '{"objective":"explore"}'}}
+        self.assertEqual(realtime.advise(client, "test", "summary"), "explore")
+
+    def test_live_path_cannot_enter_preview_even_if_accidentally_called(self):
+        with patch.object(autoplay, "decide") as decide:
+            with self.assertRaises(Stop):
+                self.r._play_steps(None, self.memory, None)
+            with self.assertRaises(Stop):
+                self.r._review_frame(None, self.memory, None, None, None, None, None)
+            decide.assert_not_called()
+
+    def test_process_off_switch_blocks_advisory_and_model_client(self):
+        from gamesight import models, realtime
+
+        with patch.dict(os.environ, GV_NO_LANGUAGE_MODELS="1"):
+            self.init()
+            self.r.practice = True
+            self.r.game = "Terraria"
+            self.r.research_request = ("Terraria", "")
+            with patch.object(autoplay, "task") as job:
+                self.r.lookup("general", True)
+                self.r.start_study()
+                realtime.Strategy(self.r, None, None).update(self.ctrl, self.start)
+                job.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                models.client()
+
+    def test_generic_requires_local_scene_even_without_language_models(self):
+        from gamesight.backend.lessons import features
+
+        frame = np.random.default_rng(32).integers(0, 255, self.bgr.shape, np.uint8)
+        sample = features(frame)
+        for i in range(5):
+            self.assertFalse(self.memory.recognizes(frame))
+            self.memory.add(sample, "right|none")
+        self.assertTrue(self.memory.recognizes(frame))
+        self.assertFalse(self.memory.recognizes(self.bgr))
+        detector = Detector(Profile())
+        for i in range(2):
+            self.tl.image(frame, started=self.t + i * 0.02)
+            v = detector.inspect(frame, self.tl.latest(), "scene", familiar=True)
+        self.assertTrue(v.active)
+        self.assertTrue(detector.inspect(frame, self.tl.latest(), "scene").unsafe)
+        self.r.reflex = True
+        self.r.goal = "Move the blue player toward the yellow goal"
+        controller = Controller(self.r, self.rules, self.db)
+        self.assertEqual(
+            controller.plan(
+                self.after(markers={"blue": (60, 40), "yellow": (25, 40)})
+            ).move.direction,
+            "left",
+        )
+        self.assertIsNone(controller.plan(self.after(markers={"blue": (60, 40)})))
+
+    def test_short_tap_credited_before_renewal_but_never_on_target_motion_alone(self):
+        a = self.action(resource=(85, 50))
+        a = replace(
+            a, intent=replace(a.intent, move=replace(a.intent.move, duration="tap"))
+        )
+        self.assertEqual(
+            outcome(a, self.after(0.056, player=(53, 50), resource=(85, 50))),
+            ("progress", "distance"),
+        )
+        self.assertIsNone(outcome(a, self.after(0.056, resource=(80, 50))))
+        self.assertIsNone(
+            outcome(a, self.after(0.15, player=(47, 50), resource=(85, 50)))
+        )
+
     def test_binding_chords_confidence_and_tool(self):
         storage.atomic(
             self.path,
@@ -646,7 +739,7 @@ class Models(Local):
             self.tl.image(frame, started=self.t + i * 0.02)
             det = p.detector
             det.profile = replace(det.profile, kind="generic")
-            view = det.inspect(frame, self.tl.latest(), "x")
+            view = det.inspect(frame, self.tl.latest(), "x", familiar=True)
         self.assertTrue(view.enemy)
         self.assertTrue(
             any(tr.confirmed and tr.source == "template" for tr in view.tracks)
@@ -720,7 +813,7 @@ class Models(Local):
         c = self.ctrl
         c.plan(self.start)
         suggestion = Decision("try tool", "right", "attack", "hold")
-        self.assertTrue(c.accept(suggestion, self.start, self.after()))
+        self.assertFalse(c.accept(suggestion, self.start, self.after()))
         self.assertEqual(c.plan(self.after()).move.button, "none")
         self.assertEqual(c.plan(self.after(enemy=(49, 48))).source, "Threat")
         for i in range(4):
@@ -785,6 +878,8 @@ class Models(Local):
         from gamesight.learning import Outcomes
 
         r = self.r
+        r.mode = "preview"
+        r.live = False
         r.outcomes = Outcomes(self.memory, "goal")
         r.win.frame.return_value = self.bgr
         r.win.focused.return_value = (True, 1)
@@ -873,8 +968,8 @@ class Models(Local):
 
     def test_wait_advice_cannot_mask_fresh_projectile(self):
         wait = Decision("pause", "still", "none", "tap")
-        self.assertTrue(self.ctrl.accept(wait, self.start, self.start))
-        self.assertIsNone(self.ctrl.plan(self.start))
+        self.assertFalse(self.ctrl.accept(wait, self.start, self.start))
+        self.assertEqual(self.ctrl.plan(self.start).move.direction, "right")
         self.assertEqual(self.ctrl.plan(self.after(incoming=True)).source, "Threat")
 
     def test_blocked_journal_timeout_does_not_race_close(self):

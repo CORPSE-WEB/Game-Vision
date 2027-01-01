@@ -124,12 +124,10 @@ class ReflexTests(unittest.TestCase):
         self.assertFalse(
             self.ctrl.accept(Decision("reverse", "left", "none", "step"), wall, wall)
         )
-        self.assertTrue(
+        self.assertFalse(
             self.ctrl.accept(Decision("detour", "up", "none", "step"), wall, wall)
         )
-        self.assertEqual(self.ctrl.plan(wall).move.direction, "up")
-        self.ctrl.stalled = True
-        self.ctrl.blocked_reviews = 2
+        self.assertIsNone(self.ctrl.plan(wall))
         strategy = Strategy(self.r, None, "fixture")
         strategy.update(self.ctrl, wall)
         self.assertIsNone(strategy.pending)
@@ -308,6 +306,8 @@ class ReflexTests(unittest.TestCase):
 
     def test_oom_releases_slot_and_keeps_rules_running(self):
         self.r.practice = True
+        self.r.goal = "auto"
+        self.ctrl = Controller(self.r, self.rules, self.db)
         s = Strategy(self.r, None, "fixture")
         with patch(
             "gamesight.realtime.advise", side_effect=RuntimeError("out of memory")

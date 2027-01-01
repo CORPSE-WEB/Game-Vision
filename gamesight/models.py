@@ -1,6 +1,7 @@
 """Local Ollama only. Never fetch a model or follow a redirect during training."""
 
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -40,6 +41,8 @@ def config():
 
 
 def client(timeout=60):
+    if os.getenv("GV_NO_LANGUAGE_MODELS") == "1":
+        raise RuntimeError("Language models are disabled for this process.")
     return ollama.Client(
         host=HOST, timeout=timeout, trust_env=False, follow_redirects=False
     )

@@ -9,7 +9,6 @@ import cv2
 
 from . import tracking
 from .backend.vision import Decision, HOLD
-from .controls import POINTER
 
 
 from .replay import Replay
@@ -100,9 +99,23 @@ def outcome(action, view):
                             > math.dist(t.point, old.player) + 2
                         ):
                             return "dodge", "tracked projectile cleared player"
-    if age < min(0.2, HOLD[move.duration] * 0.8):
-        return None
     if move.direction == "still":
+        return None
+    # A renewed 105 ms tap can be superseded in ~65 ms. Score a visible,
+    # aligned approach before the next acknowledgement replaces its origin.
+    if age >= 0.04 and old.player and view.player and old.resource and view.resource:
+        gain = math.dist(old.player, old.resource) - math.dist(
+            view.player, view.resource
+        )
+        if (
+            gain > 1
+            and aligned(old.player, view.player, move.direction)
+            and math.dist(old.player, old.resource)
+            - math.dist(view.player, old.resource)
+            > 1
+        ):
+            return "progress", "distance"
+    if age < min(0.2, HOLD[move.duration] * 0.8):
         return None
     if move.player != "none":
         a, b = old.markers.get(move.player), view.markers.get(move.player)
@@ -115,20 +128,9 @@ def outcome(action, view):
             and math.dist(b, goal) < math.dist(a, goal) - 0.8
         ):
             return "progress", "marker"
-    if old.player and view.player and old.resource and view.resource:
-        gain = math.dist(old.player, old.resource) - math.dist(
-            view.player, view.resource
-        )
-        # A moving resource by itself cannot verify input. A scrolling scene
-        # with a centered player is evaluated against the terrain below.
-        if (
-            gain > 1
-            and aligned(old.player, view.player, move.direction)
-            and math.dist(old.player, old.resource)
-            - math.dist(view.player, old.resource)
-            > 1
-        ):
-            return "progress", "distance"
+    if old.player and view.player and math.dist(old.player, view.player) > 0.6:
+        # A fixed background cannot prove a collision when the avatar moved.
+        return None
     if old.active and view.active:
         if old.ground is not None and view.ground is not None:
             ground = tracking.scroll(old.ground, view.ground, move.direction)
@@ -165,19 +167,27 @@ class Controller:
         directions = re.findall(r"\b(?:left|right|up|down)\b", self.goals)
         self.explicit_route = directions[0] if len(directions) == 1 else ""
         self.route = self.explicit_route or profile.route
-        self.blocked_reviews = 0
+        self.flexible = self.goals.strip() in ("", "auto", "play", "free play")
+        self.marker_goal = (
+            re.findall(
+                r"\b(?:red|orange|yellow|green|cyan|blue|purple|pink)\b",
+                self.goals.replace("gold", "yellow"),
+            )
+            if r.reflex
+            else []
+        )
         self.hold_position = bool(
             re.search(r"\b(?:wait|stay still|stand still|hold position)\b", self.goals)
         )
-        self.advice = self.anchor = self.last = None
+        self.objective = ""
+        self.last = None
         self.epoch = None
         self.next_jump = self.next_attack = self.next_interact = 0
         self.recovery = self.attempts = 0
         self.stalled = False
         self.best = None
-        self.goal_reached = self.replan = False
-        self.until = self.route_lock = 0
-        self.consumed = False
+        self.goal_reached = False
+        self.route_lock = 0
         self.bad_health = 0
         self.scored = False
         self.last_measure = 0
@@ -194,54 +204,20 @@ class Controller:
         self.death_frames = 0
         self.probed = set()
 
-    def accept(self, review, before, view):
-        """A plan can describe a route. It cannot validate a future scene."""
+    def accept(self, objective, before, view):
+        """Only a high-level preference for an open-ended session. Never an input."""
         if (
-            before.epoch != view.epoch
+            not self.flexible
+            or not isinstance(objective, str)
+            or objective not in ("explore", "gather")
+            or before.epoch != view.epoch
+            or not before.active
+            or not view.active
             or view.unsafe
-            or view.frame.start - before.frame.start > 3
+            or not 0 <= view.frame.start - before.frame.start <= 3
         ):
             return False
-        if cv2.absdiff(before.frame.gray, view.frame.gray).mean() > 20:
-            return False
-        if review.button in POINTER:
-            from .autoplay import fresh
-
-            if not fresh(
-                before.frame,
-                view.frame,
-                True,
-                (review.x, review.y) if review.button == "click" else None,
-            ):
-                return False
-        if self.stalled:
-            blocked = self.last.intent.move.direction if self.last else self.route
-            if (
-                review.direction in ("still", blocked)
-                or review.direction not in self.layout.moves
-                or (self.explicit_route, review.direction)
-                in (
-                    ("left", "right"),
-                    ("right", "left"),
-                    ("up", "down"),
-                    ("down", "up"),
-                )
-                or self.recovery >= 2
-            ):
-                return False
-            self.stalled = False
-            self.attempts = 0
-            self.h.progress(view.frame.start)
-            self.recovery += 1
-        self.plan_frame = before
-        self.anchor = view
-        # On an independently verified profile, accept only a route or objective.
-        # Device-level decisions remain the responsibility of the local policy.
-        self.advice = replace(review, button="none") if view.active else review
-        self.until = view.frame.start + (
-            1 if self.r.first_person or self.r.target.browser else 3
-        )
-        self.consumed = False
+        self.objective = objective
         return True
 
     def applied(self, action):
@@ -265,8 +241,6 @@ class Controller:
             self.next_attack = action.sent + 0.25
         if "interact" in move.button.split("+"):
             self.next_interact = action.sent + 1
-        if action.intent.source in ("Vision", "Learned", "GRU", "Marker"):
-            self.consumed = True
         if move.direction in ("left", "right"):
             if action.intent.source not in ("Threat", "Retreat"):
                 self.recent.append((action.sent, move.direction, action.view))
@@ -276,8 +250,10 @@ class Controller:
         a = self.last
         if not a or self.scored or view.frame.start <= a.sent:
             return
-        if view.frame.start - self.last_measure < 0.04 and not (
-            view.death or view.lost_health
+        if (
+            view.frame.start - self.last_measure < 0.04
+            and a.intent.move.duration != "tap"
+            and not (view.death or view.lost_health)
         ):
             return
         self.last_measure = view.frame.start
@@ -325,7 +301,7 @@ class Controller:
             if event == "objective":
                 self.goal_reached = True
             h.progress(view.frame.start)
-            self.blocked_reviews = self.recovery = self.attempts = 0
+            self.recovery = self.attempts = 0
             self.stalled = False
             h.successes += int(a.intent.source == "Recovery")
             h.jumps += int("jump" in a.intent.label)
@@ -361,7 +337,7 @@ class Controller:
         if v.unsafe or self.epoch != v.epoch:
             self.epoch = v.epoch
             self.last = None
-            self.blocked_reviews = self.attempts = self.recovery = self.bad_health = 0
+            self.attempts = self.recovery = self.bad_health = 0
             self.recent.clear()
             self.last_resource = self.best = None
             self.goal_reached = False
@@ -369,24 +345,30 @@ class Controller:
             self.evade_until = self.loop_until = 0
             self.stalled = False
             self.h.progress(now)
-            if v.unsafe or (self.anchor and self.anchor.epoch != v.epoch):
-                self.advice = None
-        if self.advice and (
-            now >= self.until
-            or cv2.absdiff(self.anchor.frame.gray, v.frame.gray).mean() > 28
-        ):
-            self.advice = None
-        review = self.advice
-        if v.unsafe or (not v.active and not review) or self.hold_position:
+            self.objective = ""
+        if v.unsafe or not v.active or self.hold_position:
             return None
         self.r.confirmed += 1
-        direction = self.route if v.active else ""
+        # An open-ended run already has a complete local objective. Strategy
+        # can prefer a visible resource over travel, never supply permission.
+        gather = self.resource_goal or (
+            self.flexible
+            and v.resource
+            and (not self.route or self.objective == "gather")
+        )
+        direction = self.route
+        # A locally recognized demonstration can supply an initial route.
+        # Without a visual match, use only the configured goal or trained policy.
+        if not direction and v.example and v.example[2] == "Learned":
+            direction = v.example[0].split("|")[0]
         if (
-            review
-            and review.direction != "still"
-            and (not v.active or not self.route or self.recovery)
+            not direction
+            and not gather
+            and not self.r.fast
+            and not self.r.first_person
+            and re.search(r"\bexplore\b", self.goals)
         ):
-            direction = review.direction
+            direction = "right"
         if direction not in self.layout.moves:
             direction = "still"
         if (
@@ -408,13 +390,6 @@ class Controller:
             or (player and v.enemy and math.dist(player, v.enemy) < 20)
         )
         if (
-            review
-            and review.label() == "wait"
-            and review.player == "none"
-            and not (v.active and threatened)
-        ):
-            return None
-        if (
             (self.stalled or self.goal_reached)
             and not threatened
             and now >= self.evade_until
@@ -426,12 +401,12 @@ class Controller:
             and (self.attempts >= 7 or self.h.stuck(now) and self.recovery)
         ):
             self.stalled = True
-            self.r.last_pause = "No confirmed progress · checking the route"
+            self.r.last_pause = "No confirmed progress · take over or change the route"
             self.r.tell(self.r.last_pause)
             return None
         if v.drop and v.drop == direction and not threatened:
             self.stalled = True
-            self.r.last_pause = "Steep drop ahead · checking the route"
+            self.r.last_pause = "Steep drop ahead · travel paused"
             self.r.tell(self.r.last_pause)
             return None
         player = v.player
@@ -525,39 +500,20 @@ class Controller:
                 80,
                 "interact",
             )
-        if review and review.player != "none" and review.target != "none":
-            previous = self.anchor.markers.get(review.target)
-            point = v.markers.get(review.target)
-            if previous and point and math.dist(previous, point) > 7:
-                self.advice = None
-                self.replan = True
-                return None
-            route = tracking.direction(v.markers, review.player, review.target)
+        if len(self.marker_goal) == 2 and not self.explicit_route:
+            avatar, target = self.marker_goal
+            route = tracking.direction(v.markers, avatar, target)
             if route not in self.layout.moves or route == "still":
-                return None
-            if (
-                self.consumed
-                and not self.r.reflex
-                and self.last
-                and self.last.intent.move.direction != route
-            ):
-                self.advice = None
-                self.replan = True
                 return None
             return Intent(
                 Decision(
-                    "tracked objective",
-                    route,
-                    "none",
-                    "step",
-                    player=review.player,
-                    target=review.target,
+                    "local markers", route, "none", "step", player=avatar, target=target
                 ),
-                "Reflex" if self.r.reflex else "Marker",
+                "Reflex",
                 60,
                 "marker",
             )
-        if player and v.resource and self.resource_goal:
+        if player and v.resource and gather:
             if self.last_resource is None:
                 self.route_lock = 0
             self.last_resource = v.resource
@@ -600,7 +556,7 @@ class Controller:
                 and v.example[0] == proposed + "|aim_attack"
                 and close(v.enemy, 25)
             )
-            approaches = not (self.resource_goal and player and v.resource) or aligned(
+            approaches = not (gather and player and v.resource) or aligned(
                 player, v.resource, proposed
             )
             if (
@@ -640,7 +596,7 @@ class Controller:
                 if self.last and now - self.last.sent >= 0.32:
                     self.stalled = True
                     self.r.last_pause = (
-                        "Recovery inconclusive · waiting for a new route"
+                        "Recovery inconclusive · take over or change the route"
                     )
                 return None
             # A past damage penalty must not make a route impassable forever.
@@ -675,30 +631,10 @@ class Controller:
                 or self.replay.score(state, jump) < 0
                 and not probe
             ):
-                self.stalled = self.replan = True
+                self.stalled = True
                 self.r.last_pause = "Path blocked · no reliable jump available"
                 self.r.tell(self.r.last_pause)
             return None
-        if (
-            review
-            and not self.consumed
-            and review.button != "none"
-            and review.direction in ("still", direction)
-        ):
-            if review.button in POINTER:
-                # Only a freshly localized target may authorize a delayed click.
-                if not self.r.mouse or (
-                    review.button == "click"
-                    and (
-                        now - self.plan_frame.frame.start > 0.1
-                        or not 5 <= review.x <= 95
-                        or not 7 <= review.y <= 95
-                    )
-                ):
-                    return None
-            elif review.button not in self.layout.buttons:
-                return None
-            return Intent(review, "Vision", 55, state)
         if v.example and not self.r.background and not self.r.first_person:
             name, duration, source = v.example
             if neural and (not v.active or v.confidence < 0.85):

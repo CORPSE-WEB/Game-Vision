@@ -70,16 +70,22 @@ class Training(unittest.TestCase):
         game.request_help=False
         stop=threading.Event()
         log=[]
-        run=autoplay.Run(game.target,Mapping.preset("WASD"),"play","Collect beacon",9,
+        run=autoplay.Run(game.target,Mapping.preset("WASD"),"play","Move blue player to yellow beacon",9,
                          False,log.append,stop,Timeline())
         run.reflex=run.practice=run.record=True
-        def labels(*args):
+        storage.atomic(game.target.settings.with_suffix(".realtime.json"),
+                       dict(kind="generic",navigation="four_way",
+                            colors=dict(player=[255,137,39],resource=[32,189,255])))
+        check=game.check
+        def finish_on_pickup():
+            ok=check()
             if game.game.count:
                 stop.set()
-            return autoplay.Decision("markers","still","none","step",player="blue",target="yellow")
+            return ok
         with patch.object(autoplay,"GameWindow",return_value=game),patch.object(
-                autoplay,"warm",return_value=(None,"test")),patch.object(autoplay,"decide",labels):
+                game,"check",finish_on_pickup),patch.object(autoplay,"decide") as decide:
             run.run(already_locked=True)
+            decide.assert_not_called()
         self.assertTrue(game.game.count)
         self.assertFalse(game.held)
         rows=coach.history(game.target.slug)
