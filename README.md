@@ -1,4 +1,4 @@
-# Game Vision 2.1.1
+# Game Vision 2.1.2
 
 Game Vision controls a selected X11 or XWayland game window in single-player, private tests or explicitly permitted environments. The live controller reads the latest frame and runs local visual rules independently of optional model requests. See [the 2.1 development report and measured limits](GAME_VISION_2_1.md), [worker architecture and game profiles](REALTIME.md) and the [earlier 2.0 experiments](GAME_VISION_2.md).
 
@@ -7,6 +7,8 @@ Launch Game Vision from Applications or run `python agent.py` in the development
 **[Desktop guide and screenshots](DESKTOP.md) · [Add a game or run genre tests](UNIVERSAL.md) · [Development workflow](AGENTS.md)**
 
 ![Game Vision dashboard during a local Beacon Run test](screenshots/dashboard.png)
+
+**Playing while you work** — In Play, choose **Input** before starting. Use **Background** for the paired demo. For a compatible offline X11 game on GNOME Wayland, use **Launch isolated**, choose a trusted standalone executable and select the game in the second Game Vision window. A private Xwayland server and `xauth` are required. An existing desktop game cannot be moved into that display. Use **Observe Only** for capture without input. For coverage, startup instructions, emergency stop behavior and limitations see [input modes](DESKTOP.md#input-modes) and [live results](GAME_VISION_2_1.md).
 
 The sidebar stays available during gameplay and agent tasks. **Tasks** shows active workers, conflicts and individual cancellation. **Emergency stop** and F8 remain available on every page. For a first test open the demo game and choose Play. Training and model selection are optional. Game compatibility is experimental.
 
@@ -38,10 +40,10 @@ The native Terraria profile expects a classic HUD. It can move and jump using th
 ## Select and research
 
 1. Open the desired game on the intended account. For online games choose a mode where automated play is permitted. The controller uses the current window and does not change Steam accounts, log in, join matches or bypass anti-cheat.
-2. In Play, choose Select window. Game Library → Research can optionally research a recognized Steam game on selection. This is off by default. For other windows, including browsers, enter the public title under Research and choose Research. Keep browser games in a dedicated window. A title change stops browser control.
+2. In Play, choose Select window. Game Library → Research can optionally research a recognized Steam game on selection. This is off by default. For other windows, including browsers, enter the public title under Research and choose Research. Browser windows support observation only. A title change stops capture.
 3. Research sends public game identifiers and search terms to Steam, Wikipedia and YouTube. It uses yt-dlp, local Ollama and the configured vision model. A YouTube video ID overrides automatic expert selection. Recommendations rely on titles, descriptions, available English captions and sampled preview frames. A title cannot verify professional status. Review the source links under Research, especially for sequels or custom keybinds. Search again to refresh saved notes.
 4. Play automatically shows the AI objective and active key bindings. Your saved edits take priority, followed by supported Steam game files (Valve user_keys_default.vcfg plus overrides when the game process identifies its account), then documented guide keys. Research can switch off saved-key priority for the current selection. Edit keys saves corrections. An unverified WASD preset is clearly labeled. When research is unavailable the AI follows the visible in-game objective. The editor supports four directions, four actions and optional mouse controls. [Realtime profiles](REALTIME.md#profiles-and-controls) can extend the mapped actions with sprint, crouch, tools and chords. CLI sessions and offline training reuse available cached guides.
-5. Choose 1 hour, 2 hours, 4 hours, a shorter preset or type 1–240 minutes. Preview sends no inputs. Start Play in a playable scene and focus the selected window. F8 or Stop ends a run. Verify F8 before relying on it. Background control is available for the built-in demo. Keep mouse control in the foreground. Native Wayland-only windows, some input systems and some game genres are unsupported.
+5. Choose 1 hour, 2 hours, 4 hours, a shorter preset or type 1–240 minutes. Preview sends no inputs. Start Play in a playable scene and focus the selected window. F8 or Stop ends a run. Verify F8 before relying on it. Foreground loses control on focus change. Use the second controller window for isolated sessions. For native Wayland games use the capture portal for observation. Verify the in-app emergency stop before playing.
 
 ## Team
 

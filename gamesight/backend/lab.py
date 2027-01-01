@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -27,6 +28,12 @@ class Observer:
         self.process = subprocess.Popen(
             command("vision", "observe", game),
             cwd=ROOT,
+            env=dict(
+                os.environ,
+                OMP_NUM_THREADS="1",
+                OPENBLAS_NUM_THREADS="1",
+                OPENCV_FOR_THREADS_NUM="1",
+            ),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -98,11 +105,7 @@ class Observer:
 
 
 def open_observer(run):
-    if (
-        not getattr(run, "lab_enabled", False)
-        or run.demo_controller
-        or run.target.browser
-    ):
+    if run.demo_controller or run.target.browser:
         return None
     game = (
         "hollow"
@@ -114,6 +117,8 @@ def open_observer(run):
     if model.is_file() and model.with_suffix(".json").is_file():
         game = "yolox:" + str(model)
         run.tell("Lab · Testing profile YOLOX detector")
+    elif not getattr(run, "lab_enabled", False):
+        return None
     try:
         worker = Observer(game, run.timeline, run.tell)
         run.tell(

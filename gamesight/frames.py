@@ -66,7 +66,8 @@ class Timeline:
             (112, 63),
             interpolation=cv2.INTER_AREA,
         )
-        self.detail = detail
+        if detail is not None:
+            self.detail = detail
         # Keep one decoded preview. Replay frames stay compressed.
         self.push(start, jpg.tobytes(), gray, keys,cv2.cvtColor(small,cv2.COLOR_BGR2RGB))
 

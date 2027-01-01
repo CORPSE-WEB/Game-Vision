@@ -64,7 +64,7 @@ class Tests(unittest.TestCase):
         win.focused.return_value = (True, 1)
         win.frame.return_value = np.random.default_rng(5).integers(0,255,(200,300,3),np.uint8)
         win.set_keys.side_effect = lambda keys: self.stop.set()
-        run = self.make_run(background=True)
+        run = self.make_run(background=False)
         # The generic controller requires a strong local scene match.
         run.target=replace(TERRARIA,exe="/bin/fixture")
         run.seconds=3
@@ -80,7 +80,7 @@ class Tests(unittest.TestCase):
                 autoplay, "decide", side_effect=AssertionError("unexpected full planner")):
             run.run()
         verify.assert_not_called()
-        win.set_keys.assert_called_once_with({"d"})
+        win.set_keys.assert_called_once_with({"d", "space"})
         self.assertEqual(run.sent, 1)
 
     def test_learned_step_requires_current_gameplay(self):
@@ -96,9 +96,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(TERRARIA.load(), layout)
         self.assertFalse(self.make_run().mouse)
         self.assertTrue(self.make_run(background=True).background)
-        with self.assertRaises(ValueError):
-            Run(TERRARIA, LAYOUT, "play", "", 1, True, print, self.stop,
-                Timeline(), background=True)
+        denied=Run(TERRARIA, LAYOUT, "play", "", 1, True, self.log.append, self.stop, Timeline(), background=True)
+        with self.assertRaisesRegex(Stop,"window-only"), patch.object(autoplay, "GameWindow") as opened:
+            denied._run()
+        opened.assert_not_called()
 
     def test_detection_by_appid_exe_and_reject_title_spoof(self):
         with patch.object(launcher, "catalog", return_value=[("Terraria", "105600", "Terraria")]):
@@ -219,6 +220,7 @@ class Tests(unittest.TestCase):
         win.d.query_keymap.return_value = bytes(32)
         win.d.get_input_focus.return_value.focus = 0
         win.client = Mock(id=TERRARIA.xid)
+        win.client.get_full_property.return_value = None
         win.client.__window__ = lambda *_: TERRARIA.xid
         win.codes = {"F8": 74, "d": 40}
         win.help_code = 0

@@ -62,7 +62,8 @@ class Lane:
         self.results = queue.Queue(1)
         self.dropped = 0
         self.done = False
-        threading.Thread(target=self.loop, daemon=True, name="movement").start()
+        self.thread=threading.Thread(target=self.loop, daemon=True, name="movement")
+        self.thread.start()
 
     def submit(self, item):
         if self.replace(self.jobs, item):

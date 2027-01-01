@@ -333,19 +333,36 @@ def import_profile(path, target, layout):
 
 
 def session_sample(job, timing):
-    if not timing or not timing.rows:
+    if not timing or not (timing.rows or timing.iterations):
         return
     rows = list(timing.rows)
     counters = timing.counters()
     summary = dict(
         stamp=int(time.time()),
         duration=round(job.elapsed, 1),
+        checks=timing.iterations,
+        selected=timing.selected,
+        dispatched=timing.dispatched,
+        device_events=counters["device_events"],
+        renewals=timing.renewals,
+        rejected=timing.counts()[0],
+        waits=timing.counts()[1],
+        successes=timing.good,
+        failures=timing.bad,
         rate=round(counters["decisions_hz"], 2) if timing.predictions else None,
-        reaction=round(
-            sorted(row[4] * 1000 for row in rows)[round(0.95 * (len(rows) - 1))], 2
+        reaction=(
+            round(
+                sorted(row[4] * 1000 for row in rows)[round(0.95 * (len(rows) - 1))], 2
+            )
+            if rows
+            else None
         ),
-        dispatch=round(
-            sorted(row[3] * 1000 for row in rows)[round(0.95 * (len(rows) - 1))], 2
+        dispatch=(
+            round(
+                sorted(row[3] * 1000 for row in rows)[round(0.95 * (len(rows) - 1))], 2
+            )
+            if rows
+            else None
         ),
         dropped=counters["discarded_frames"],
         expired=counters["expired_decisions"],

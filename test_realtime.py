@@ -263,6 +263,39 @@ class ReflexTests(unittest.TestCase):
             self.assertIsNone(self.ctrl.plan(self.after(dt)))
         self.assertEqual(self.r.history.recoveries, 1)
 
+    def test_open_goal_changes_route_only_once_after_a_drop(self):
+        self.ctrl.explicit_route = ""
+        self.assertIsNone(self.ctrl.plan(self.after(0.1, drop="right")))
+        self.assertIsNone(self.ctrl.plan(self.after(0.15, drop="right")))
+        other = self.ctrl.plan(self.after(1.1))
+        self.assertEqual((other.source, other.move.direction), ("Detour", "left"))
+        for dt in (1.3, 1.5, 3, 6):
+            self.assertIsNone(self.ctrl.plan(self.after(dt, drop="left")))
+
+    def test_stalled_gru_does_not_gate_gameplay(self):
+        storage.atomic(
+            self.target.settings.with_suffix(".realtime.json"),
+            dict(kind="platform", route="right", colors=COLORS),
+        )
+        r = self.r
+        r.win = w = World()
+        r.end = w.t0 + 0.72
+        unstick = threading.Event()
+        r.fast = Mock()
+        r.fast.predict.side_effect = lambda *a: unstick.wait(3)
+        r.language_enabled = False
+        try:
+            with self.assertRaisesRegex(Stop, "Session complete"):
+                r.drive(None, self.memory, None)
+            self.assertIsNone(r.fast)
+            self.assertGreater(len(w.commands), 1)
+            self.assertTrue(w.jumped)
+            self.assertFalse(w.held)
+        finally:
+            unstick.set()
+            if r.rewards:
+                r.rewards.db.close()
+
     def test_replay_changes_next_decision_and_decays(self):
         for i in range(2):
             self.db.record("open", "right|none", "blocked")

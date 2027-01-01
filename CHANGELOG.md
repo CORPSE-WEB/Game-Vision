@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 2.1.2 gameplay dispatch and isolated input
+
+- Separate evaluated views, proposals, dispatches, renewals, transport events, rejection reasons and visually attributed results. Clear stale demonstration labels on return to Play.
+- Add compact HUD recognition behind an obscured hotbar, low-light sprite candidates and surface checks in the Terraria profile. Limit alternate-route recovery and keep it profile-independent.
+- Bound GRU work, preserve observation deadlines and continue local reactions through inference failures. Make generic OCR opt-in and bound its CPU thread pools.
+- Add a global input selector, private cooperative device packets, selected-client observation and an experimental authenticated Xwayland launcher. Reject unsupported background targets, browsers and terminals for input.
+- Add transport, blocked policy, capture, desktop and recovery tests. See the [development report](GAME_VISION_2_1.md) for live hardware results and remaining limits.
+
 ### 2.1.1 desktop and multi-game profiles
 
 - Replace global navigation locking with independent background jobs, conflict checks, individual cancellation, pause where supported and a persistent emergency stop.

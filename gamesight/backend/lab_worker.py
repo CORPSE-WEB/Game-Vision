@@ -182,7 +182,13 @@ def observe(game):
     if custom is None or os.getenv("GV_DETECTOR_OCR") == "1":
         from rapidocr import RapidOCR
 
-        engine = RapidOCR()
+        cv2.setNumThreads(1)
+        engine = RapidOCR(
+            params={
+                "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+                "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+            }
+        )
     next_ocr = 0.0
     anchors = {}
     for line in sys.stdin:

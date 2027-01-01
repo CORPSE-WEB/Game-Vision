@@ -159,13 +159,17 @@ class Desktop(Pages):
             k: tk.StringVar(value="—")
             for k in (
                 "Capture",
-                "Decisions",
+                "Checks/s",
                 "Reaction",
                 "Confidence",
                 "Reward",
                 "CPU",
                 "GPU",
                 "RAM",
+                "Selected/s",
+                "Inputs/s",
+                "Rejected",
+                "Rated +",
             )
         }
         self.active_mode = tk.StringVar(value="Autonomous")
@@ -653,6 +657,14 @@ class Desktop(Pages):
         )
         if self.game and self.worker:
             self.metrics_vars["Reward"].set(str(self.game.reward_total))
+            timing = self.game.timing
+            if timing.backend:
+                self.controller.set(
+                    self.current_job.state
+                    + " · "
+                    + timing.backend
+                    + (" · mouse off" if self.game.live and not self.game.mouse else "")
+                )
         self.agent_note.set(self.model_summary())
         if now >= self.sample_due:
             self.sample_due = now + self.prefs["refresh"]

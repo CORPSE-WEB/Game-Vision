@@ -1,5 +1,6 @@
 """Beacon Run, a standalone keyboard game for trying out a controller."""
 
+import json
 import math
 import sys
 import os
@@ -42,6 +43,9 @@ class BeaconRun:
         ]
         self.held = set()
         self.remote = {}
+        self.pad = None
+        self.aim = [428, 265]
+        self.radius = 9
         self.buffer = b""
         self.last = time.monotonic()
         self.phase = 0.0
@@ -61,22 +65,54 @@ class BeaconRun:
             tags=tag,
         )
 
-    def receive(self,stream,mask):
-        data=os.read(stream.fileno(),1024)
+    def receive(self, stream, mask):
+        data = os.read(stream.fileno(), 1024)
         if not data:
             self.remote.clear()
+            self.pad = None
             self.screen.tk.deletefilehandler(stream)
             return
-        self.buffer+=data
+        self.buffer += data
         while b"\n" in self.buffer:
-            line,self.buffer=self.buffer.split(b"\n",1)
-            key=line[1:].decode("ascii","ignore").lower()
-            if key not in ("a","s","d","w","up","down","left","right"):
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            if line.startswith(b"@"):
+                from gamesight.devices import Action, Stop
+
+                self.pad = None
+                try:
+                    event = json.loads(line[1:])
+                    if event:
+                        now = time.monotonic()
+                        until = event.pop("until")
+                        if now < until <= now + 0.3:
+                            a = Action(**event)
+                            self.pad = (a, until)
+                            if a.pointer in (
+                                "click",
+                                "right_click",
+                                "middle_click",
+                                "aim",
+                            ):
+                                self.aim = [8.56 * a.x, 5 * a.y]
+                            if a.pointer.startswith("scroll_"):
+                                self.radius = max(
+                                    5,
+                                    min(
+                                        20,
+                                        self.radius
+                                        + (1 if a.pointer == "scroll_up" else -1),
+                                    ),
+                                )
+                except (KeyError, TypeError, ValueError, AttributeError, Stop):
+                    pass
+                continue
+            key = line[1:].decode("ascii", "ignore").lower()
+            if key not in ("a", "s", "d", "w", "up", "down", "left", "right"):
                 continue
             if line.startswith(b"+"):
-                self.remote[key]=time.monotonic()+.75
+                self.remote[key] = time.monotonic() + 0.75
             else:
-                self.remote.pop(key,None)
+                self.remote.pop(key, None)
 
     def draw(self):
         now = time.monotonic()
@@ -84,13 +120,52 @@ class BeaconRun:
         self.last = now
         self.phase += dt * 4
 
-        active=self.held | {key for key,end in self.remote.items() if now<end}
+        active = self.held | {key for key, end in self.remote.items() if now < end}
+
         def down(*keys):
             return int(bool(set(keys) & active))
 
+        if self.pad and self.pad[1] <= now:
+            self.pad = None
+        if self.pad:
+            a = self.pad[0]
+            active.update(k.lower() for k in a.keys)
+            active.update(set(a.buttons) & {"up", "down", "left", "right"})
         dx = down("d", "right") - down("a", "left")
         dy = down("s", "down") - down("w", "up")
-        amount = dt * 210 / max(1, math.hypot(dx, dy))
+        speed = 210
+        if self.pad:
+            lx, ly, rx, ry = a.sticks
+            dx += lx
+            dy += ly
+            speed *= 1 + 0.6 * (a.triggers[1] - a.triggers[0])
+            self.aim[0] = min(
+                852,
+                max(
+                    4,
+                    self.aim[0]
+                    + dt
+                    * 250
+                    * (rx + (a.pointer == "look_right") - (a.pointer == "look_left")),
+                ),
+            )
+            self.aim[1] = min(
+                496,
+                max(
+                    4,
+                    self.aim[1]
+                    + dt
+                    * 250
+                    * (ry + (a.pointer == "look_down") - (a.pointer == "look_up")),
+                ),
+            )
+            if a.pointer in ("click", "right_click") or "a" in a.buttons:
+                sign = -1 if a.pointer == "right_click" else 1
+                dx += sign * (self.aim[0] - self.x) / 30
+                dy += sign * (self.aim[1] - self.y) / 30
+            if a.pointer == "middle_click" or "b" in a.buttons:
+                dx = dy = 0
+        amount = dt * speed / max(1, math.hypot(dx, dy))
         self.x = max(56, min(800, self.x + dx * amount))
         self.y = max(117, min(413, self.y + dy * amount))
         c = self.screen
@@ -122,6 +197,8 @@ class BeaconRun:
                 tags="moving",
             )
 
+        if self.pad:
+            ring(*self.aim, self.radius, "#ffffff")
         ring(tx, ty, 34 + math.sin(self.phase) * 3, "#745020")
         ring(tx, ty, 27, "#d28c23")
         diamond(tx, ty, 20, "#ffbd20", "#ffe582")
@@ -140,7 +217,7 @@ class BeaconRun:
 
 if __name__ == "__main__":
     root = tk.Tk(className="BeaconRun")
-    game=BeaconRun(root)
+    game = BeaconRun(root)
     if "--control-pipe" in sys.argv:
-        root.tk.createfilehandler(sys.stdin,tk.READABLE,game.receive)
+        root.tk.createfilehandler(sys.stdin, tk.READABLE, game.receive)
     root.mainloop()

@@ -8,12 +8,22 @@ Follow the [installation and first test](README.md). Use an X11 or XWayland wind
 
 Select 60 FPS for a small game window or 30 FPS to reduce capture work. The 15 FPS power-saving option remains available. OpenCV uses one thread for live Play. Keep optional recording, practice reviews and Lab detectors off unless needed. The built-in demo uses its own pixel tracker. Detailed Preview retains the read-only model path.
 
+## Device and capture boundary
+
+`gamesight.devices.resolve` pins an authorized transport before opening input. `Run.act` and calibration route validated actions through `devices.send`. Policy, strategy, training and recovery have no separate injector. A session lock and a single owner serialize writes. Input release does not depend on a fresh view or inference. Foreground relies on the X server's focus at dispatch. Use a private session when desktop isolation matters.
+
+- **Paired child.** Beacon Run accepts leased key states or a bounded atomic JSON line over a private nonblocking pipe. The device interface supports held chords, aim, look, left/right/middle, scroll, normalized sticks, triggers and pad buttons. The demo maps a subset to movement, speed, brakes and an in-game reticle. Auxiliary state expires after 300 ms, key leases after 750 ms. EOF clears both. An unavailable transport fails closed.
+- **Private X server.** The launcher opens the Tk connection on the host first, then owns a rootful [Xwayland](https://manpages.ubuntu.com/manpages/noble/en/man1/Xwayland.1.html) server with a temporary MIT cookie, an allocated display number and no TCP listener. Input, capture, keyboard checks and crash releases use the guest. Check server liveness, display name, game process group, client XID, process start and client identity. Reject a client outside the child group. No system-wide [uinput device](https://docs.kernel.org/input/uinput.html) or ydotool injection is used. [Gamescope](https://github.com/ValveSoftware/gamescope) is a separate possible host and is unvalidated here.
+- **Capture.** Read the selected client, using a Composite backing pixmap where available for background capture. Never substitute the root desktop. Without redirection, occluded pixels may be unavailable. Hidden, changed, invalid or stale views inhibit input. The two-second unchanged-frame guard after input is a heuristic. Animated overlays can conceal a freeze. [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) offers user-approved window sharing via PipeWire. That permission alone supplies no game-specific background input.
+- **Policy.** One pending GRU job and one result are allowed. Carry the observation deadline through selection and dispatch. Ignore wrong-generation or late results. Detach failed or unresponsive inference and continue with calibrated rules. A lost scene or permission always wins over a proposal. A demonstrated horizontal hazard or failed route may permit one alternate direction for an open objective. A fixed direction cannot be reversed by that recovery.
+
 ## Worker boundaries
 
 | Worker | Responsibilities |
 | --- | --- |
 | Capture | Own a separate read-only X connection. Verify client identity and focus around the read. Publish the newest pixels and capture start time. |
 | Vision | Resize to at most 640 pixels wide, create the bounded timeline preview, estimate scene changes and detect profile features. Sample manual lesson matches at most every 80 ms. |
+| Optional GRU | Consume the latest image independently, return timestamped proposals and confidence, never wait in the control path. |
 | Policy | Evaluate only acknowledged actions against later views. Recompute safety, priorities and objectives on each fresh view. |
 | Input | Own the session's input connection. Recheck identity, focus, manual input and the latest frame before dispatch. A stop, stale stream, invalid view or higher-priority reaction can end a hold early. |
 | Strategy | Read a compact summary in optional open-ended practice. Return only an objective through a one-slot queue. The model has no device access. |

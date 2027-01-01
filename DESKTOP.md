@@ -1,8 +1,32 @@
-# Game Vision 2.1.1 desktop
+# Game Vision 2.1.2 desktop
 
 ## Use the installed application
 
-Open **Game Vision** from Applications. Use **Play → Open demo game**, then **Play** for a safe local test. Confirm the selected game, controls, duration and permission before enabling autonomous input on another window. Keep the intended game focused. Press F8 to stop. External games cannot take advantage of the demo's private background input channel. Switching focus to the dashboard can interrupt input even as the session remains active.
+Open **Game Vision** from Applications. Use **Play → Open demo game**, then **Play** for a safe local test. Confirm the selected game, controls, duration and permission before enabling autonomous input on another window. Use **Emergency stop** in the controlling window. Test F8 in the game and the controller. GNOME may reserve keys or deliver them only to a focused client. Do not rely on a global hotkey while another native Wayland application has focus.
+
+## Input modes
+
+Change **Play → Input** or **Settings → Keyboard and mouse** before starting. The current session keeps its transport. Check the active backend in Dashboard or Performance. Autonomous and Experiment still require permission. Teach reads mapped human input only. Test step is a real input and is disabled in Observe Only.
+
+| Requested mode | Actual scope |
+| --- | --- |
+| Automatic | Private server when running inside one, paired pipe for the demo, otherwise foreground after permission. |
+| Foreground | Focus-checked XTest. Focus loss releases held input. Pointer control must be explicitly enabled and stays inside the client. |
+| Background | Verified private pipe to the locally launched Beacon Run process only. Selecting an unpaired game refuses the request. |
+| Isolated Session | Separate authenticated Xwayland display for a newly launched offline X11 game. XTest and the release guard use only that display. |
+| Observe Only | Selected X client pixels. No key, pointer or pad commands. For native Wayland use Play → Capture → Share Wayland window and grant one window. |
+
+### Start an isolated game
+
+1. On GNOME Wayland check `command -v Xwayland xauth`. Choose **Launch isolated** in Play and select a trusted game executable. The GUI starts a second controller. Keep it open for its stop controls. For a standalone game requiring arguments, from the installation directory use `./venv/bin/python -m gamesight.isolated /absolute/path/to/game` with the game's documented arguments. Set `GV_NO_LANGUAGE_MODELS=1` before starting to disable optional gameplay language assistance.
+2. Select a disposable single-player save manually. In the **second** controller, select that session’s game. Verify bindings and permission, choose a short duration and start in an actual playable view. Movement and look are delivered to the private display. No desktop controller emulation is installed. Start with the mouse off, then opt into aiming only with reliable profile cues.
+3. Keep the nested display rendering. You can navigate or minimize the controller. A game, driver or compositor can suspend a hidden game surface. If the stream stops changing after input, inspect Performance and restore the game surface. Exit the game normally after stopping. Closing the controller releases input and leaves the launcher waiting for the game to exit.
+
+This separates X displays and input routing. The executable still runs as your user, with access to your files, physical devices and game saves. Native Wayland clients, external Steam launch handoffs, games requiring global input, and virtual gamepads for arbitrary games are unsupported. The Steam rotation worker is foreground-only. There is no fallback from Background or Isolated Session to desktop-wide input. Never select apps containing sensitive material.
+
+**Reading the counters.** Checks/s counts evaluated views. Selected/s counts non-maintenance proposals, which may repeat while one hold is active. Inputs/s counts transport events including key down/up, pointer operations and cooperative writes. See Performance for accepted dispatches, hold renewals, rejections, wait reasons and visually rated results. A held key may keep moving with zero new events. “Rules” means no neural probability. “No input” means no sample for reaction latency. A terrain shift indicates relative progress only.
+
+## Pages
 
 | Page | What to do |
 | --- | --- |

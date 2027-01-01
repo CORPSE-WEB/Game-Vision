@@ -143,6 +143,42 @@ class Timing:
         self.confidence = None
         self.tracks = (0, 0)
         self.link_ms = None
+        self.created = time.monotonic()
+        self.selected = self.iterations = self.dispatched = self.renewals = 0
+        self.selections = deque(maxlen=300)
+        self.device_events = deque(maxlen=1024)
+        self.device_counts = {}
+        self.rejected = {}
+        self.waits = {}
+        self.backend = "Awaiting window"
+        self.policy = "Local rules"
+        self.last_reason = ""
+        self._count_lock = threading.Lock()
+
+    def note(self, reason, *, rejected=False):
+        with self._count_lock:
+            counts = self.rejected if rejected else self.waits
+            counts[reason] = counts.get(reason, 0) + 1
+            self.last_reason = reason
+
+    def delivered(self, kind):
+        # A transport write is not evidence that the game accepted the input.
+        with self._count_lock:
+            self.device_counts[kind] = self.device_counts.get(kind, 0) + 1
+            self.device_events.append(time.monotonic())
+
+    def counts(self):
+        with self._count_lock:
+            return self.rejected.copy(), self.waits.copy()
+
+    def selection(self, stamp, chosen):
+        self.iterations += 1
+        if chosen:
+            self.selections.append(stamp)
+            self.selected += 1
+
+    def recent(self, stamps):
+        return sum(time.monotonic() - t < 1 for t in stamps)
 
     @staticmethod
     def rate(series):
@@ -155,7 +191,24 @@ class Timing:
 
     def counters(self):
         pred = list(self.predictions)
+        rejections, _ = self.counts()
+        with self._count_lock:
+            sends = self.device_counts.copy()
+            rate = self.recent(self.device_events)
         values = dict(
+            device_hz=rate,
+            device_events=sum(sends.values()),
+            key_presses=sends.get("press", 0),
+            key_releases=sends.get("release", 0),
+            pointer_updates=sends.get("pointer", 0),
+            cooperative_packets=sends.get("packet", 0),
+            policy_checks=self.iterations,
+            selected_actions=self.selected,
+            dispatched_inputs=self.dispatched,
+            renewed_holds=self.renewals,
+            rejected_actions=sum(rejections.values()),
+            selected_hz=self.recent(list(self.selections)),
+            dispatch_hz=self.recent([row[1] for row in list(self.rows) if row[5]]),
             capture_fps=self.rate(self.captures),
             perception_hz=self.rate(self.views),
             decisions_hz=self.rate([t for t, _ in pred]),
@@ -198,18 +251,33 @@ class Timing:
     def add(self, source, start, infer, dispatch, live):
         now = time.monotonic()
         self.rows.append((source, now, infer, now - dispatch, now - start, live))
+        self.dispatched += int(live)
 
     def summary(self):
         import numpy as np
 
         rows = list(self.rows)
         counts = self.counters()
-        extra = []
+        rejected, waits = self.counts()
+        extra = [self.backend + " · " + self.policy]
+        if rejected or waits:
+            for title, reasons in (("Rejected", rejected), ("Waiting", waits)):
+                if reasons:
+                    extra.append(
+                        title
+                        + " · "
+                        + " · ".join(
+                            f"{k} {n}"
+                            for k, n in sorted(reasons.items(), key=lambda x: -x[1])[:6]
+                        )
+                    )
         if self.captures:
             extra.extend(
                 [
                     f"Capture {counts['capture_fps']:.1f} fps · perception {counts['perception_hz']:.1f} Hz",
-                    f"Decisions {counts['decisions_hz']:.1f}/s · dropped {self.dropped} · expired {self.expired}",
+                    f"Selected {self.selected} · dispatched {self.dispatched} ({self.renewals} renewals) · rejected {counts['rejected_actions']}",
+                    f"Policy checks {counts['decisions_hz']:.1f}/s · dropped {self.dropped} · expired {self.expired}",
+                    f"Device events {counts['device_events']} · keys ↓{counts['key_presses']} ↑{counts['key_releases']} · pointer {counts['pointer_updates']} · packets {counts['cooperative_packets']}",
                     f"Tracks {self.tracks[0]} confirmed · {self.tracks[1]} tentative",
                     f"Outcomes +{self.good} / −{self.bad} · loops {self.loops}",
                     f"Unassigned setbacks {self.unassigned}",
@@ -227,7 +295,7 @@ class Timing:
                 f"Strategy last {self.inference[-1]:.2f} s · p95 {counts['inference_p95_ms']:.0f} ms"
             )
         if not rows:
-            return extra
+            return extra + ["Reaction unavailable · no input dispatched"]
         source = rows[-1][0]
         latest = [r for r in rows if r[0] == source]
         rate = (len(latest) - 1) / max(0.001, latest[-1][1] - latest[0][1])

@@ -149,10 +149,16 @@ class Window:
             raise TransientView("Blank frame or loading screen.")
         return image
 
+    def delivered(self,kind):
+        timing=getattr(self,"timing",None)
+        if timing:
+            timing.delivered(kind)
+
     def release(self):
         for k in list(self.held):
             xtest.fake_input(self.d, X.KeyRelease, self.codes[k])
             self.held.remove(k)
+            self.delivered("release")
         self.d.sync()
 
     def set_keys(self, keys):
@@ -165,6 +171,7 @@ class Window:
         for k in self.held - keys:
             xtest.fake_input(self.d, X.KeyRelease, self.codes[k])
             self.held.remove(k)
+            self.delivered("release")
         self.d.sync()
         for k in keys - self.held:
             if not self.check():
@@ -172,6 +179,7 @@ class Window:
             self.held.add(k)
             xtest.fake_input(self.d, X.KeyPress, self.codes[k])
             self.d.sync()
+            self.delivered("press")
 
     def close(self):
         try:

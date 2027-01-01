@@ -168,6 +168,15 @@ def verify(directory=None):
             app.cancel.invoke()
             wait(lambda: not app.worker)
             assert not owner.win.held
+            from verify_gameplay import check_private_devices
+
+            check_private_devices(app.demo, app.selected, pump)
+            app.input_mode.set("Observe Only")
+            app.start("autoplay")
+            wait(lambda: app.worker and app.timeline.count >= 10)
+            assert not app.game
+            app.cancel.invoke()
+            wait(lambda: not app.worker)
             app.show("Dashboard")
             app.step(-1)
             app.overlays()

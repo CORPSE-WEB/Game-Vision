@@ -13,7 +13,7 @@ CATEGORIES = {
     "Appearance": ("scale",),
     "Gameplay": ("temporal", "practice", "reflex"),
     "Capture": ("fps", "preview_fps", "quality", "width", "opacity"),
-    "Keyboard and mouse": ("key",),
+    "Keyboard and mouse": ("key", "input_mode"),
     "Learning": ("record", "auto_learning"),
     "AI models": ("auto_tips", "context", "tokens", "warm"),
     "Hardware": ("refresh",),
@@ -24,6 +24,7 @@ CATEGORIES = {
     "Advanced": ("developer",),
 }
 LABELS = dict(
+    input_mode="Input mode · next session",
     preset="Initial control preset",
     context="Agent context limit",
     tokens="Agent reply token limit",
@@ -56,6 +57,8 @@ class Configuration:
 
         values = preferences.validate(self.prefs | {key: value})
         self.prefs = values
+        if key == "input_mode":
+            self.input_mode.set(value)
         if key in (
             "record",
             "temporal",
@@ -82,7 +85,7 @@ class Configuration:
         heading(
             p,
             "Application preferences",
-            "Gameplay, model, learning and control changes apply next session. F8 always remains available.",
+            "Gameplay, model, learning and control changes apply next session. Use Emergency stop or F8 in the game.",
         )
         top = bar(p)
         option(top, self.settings_tab, list(CATEGORIES), 24).bind(
@@ -211,6 +214,7 @@ class Configuration:
             def apply(job, values):
                 if values:
                     self.prefs = values
+                    self.input_mode.set(values["input_mode"])
                     for key in (
                         "fps",
                         "temporal",

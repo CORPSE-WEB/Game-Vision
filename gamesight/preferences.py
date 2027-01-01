@@ -1,5 +1,6 @@
 """Strict non-secret desktop preferences. No endpoints, commands or credentials."""
 
+from .devices import MODES
 import json
 import re
 from . import storage
@@ -20,6 +21,7 @@ CATEGORIES = (
     "Changes",
 )
 DEFAULTS = dict(
+    input_mode="Automatic",
     geometry="",
     collapsed=False,
     split=0.59,
@@ -49,6 +51,7 @@ DEFAULTS = dict(
     warm=5,
 )
 CHOICES = dict(
+    input_mode=MODES,
     preview_fps=(5, 10, 15, 20, 30),
     quality=(320, 480, 640),
     width=(320, 480, 640),

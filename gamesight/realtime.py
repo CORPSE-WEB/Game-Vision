@@ -162,6 +162,26 @@ class Pipeline:
         self.current = None
         self.last_command = 0
         self.last_frame = 0
+        self.reason_at = self.idle_at = 0
+        self.neural = None
+
+    def hold(self, reason, rejected=False):
+        r = self.r
+        r.timing.note(reason, rejected=rejected)
+        now = time.monotonic()
+        if not self.idle_at:
+            self.idle_at = now
+        if rejected or not self.current:
+            r.timeline.detail = reason
+        if now >= self.reason_at:
+            self.reason_at = now + 2
+            prefix = "Rejected" if rejected else "Waiting"
+            r.tell(f"{prefix} · {reason} · {now-self.idle_at:.1f}s since pause")
+
+    def expired(self, reason):
+        self.r.timing.expired += 1
+        self.hold(reason, True)
+        self.release()
 
     def worker(self, fn):
         def run():
@@ -198,7 +218,7 @@ class Pipeline:
             period = 1 / max(15, min(60, r.capture_fps))
             while not self.done.is_set() and not r.stop.is_set():
                 if r.paused.is_set():
-                    self.done.wait(.025)
+                    self.done.wait(0.025)
                     continue
                 start = time.monotonic()
                 try:
@@ -226,18 +246,33 @@ class Pipeline:
         remote = None
         example = None
         generation = 0
+        unchanged_since = 0
+        last_gray = None
+        sequence = 0
+        last_neural = None
         if r.fast is not None:
-            r.fast.reset()
+            r.timing.policy = "GRU"
+            fast = r.fast
+            last = [None]
+
+            def predict(image, stamp, seq):
+                if last[0] != seq:
+                    fast.reset()
+                    last[0] = seq
+                result = fast.predict(image, stamp)
+                return seq, result, fast.confidence
+
+            self.neural = Lane(predict)
         while not self.done.is_set():
             try:
                 start, image, gen = self.raw.get(timeout=0.05)
             except queue.Empty:
                 continue
             if gen != generation:
+                last_gray = None
                 self.detector.reset()
                 generation = gen
-                if r.fast is not None:
-                    r.fast.reset()
+                sequence += 1
                 prediction = remote = example = None
                 check_at = 0
             if (
@@ -246,16 +281,19 @@ class Pipeline:
                 or self.done.is_set()
             ):
                 r.timing.expired += 1
+                r.timing.note(
+                    "capture unavailable" if image is None else "stale capture"
+                )
                 continue
             h, w = image.shape[:2]
-            width=getattr(r,"capture_width",640)
+            width = getattr(r, "capture_width", 640)
             if w > width:
                 image = cv2.resize(
                     image,
                     (width, max(1, round(width * h / w))),
                     interpolation=cv2.INTER_AREA,
                 )
-            r.timeline.image(image, r.timeline.detail, started=start)
+            r.timeline.image(image, None, started=start)
             cap = r.timeline.latest()
             if r.observer:
                 r.observer.hints(cap)
@@ -268,30 +306,51 @@ class Pipeline:
             ):
                 check_at = 0
                 remote = prediction = None
-                if r.fast is not None:
-                    r.fast.reset()
+                sequence += 1
             if start >= check_at and r.fast is None and self.link is None:
                 check_at = start + 0.08
                 match = self.memory.predict(image)
                 example = (*match, "Learned") if match else None
             candidate = example if r.fast is None and self.link is None else None
             conf = 0.0
+            neural_deadline = 0
             if r.fast is not None and self.link is None:
+                last_neural = last_neural or start
+                self.neural.submit((image, start, sequence))
                 try:
-                    pred_start = time.monotonic()
-                    result = r.fast.predict(image, start)
-                    r.timing.gru.append(time.monotonic() - pred_start)
-                    r.timing.confidence = r.fast.confidence
-                    if result:
-                        name, conf = result
-                        if conf >= 0.85 and prediction == name:
-                            candidate = (name, r.fast.timing.get(name, "tap"), "GRU")
-                        prediction = name if conf >= 0.85 else None
-                    else:
-                        prediction = None
-                except Exception as exc:
+                    origin, answer, elapsed = self.neural.results.get_nowait()
+                except queue.Empty:
+                    answer = None
+                if start - last_neural > 0.35:
+                    answer = TimeoutError()
+                if isinstance(answer, Exception):
                     r.fast = None
-                    r.tell("Temporal model disabled · " + type(exc).__name__)
+                    self.neural.close()
+                    r.timing.confidence = None
+                    r.timing.policy = "Local rules"
+                    r.tell(
+                        "GRU failed · "
+                        + type(answer).__name__
+                        + " · local rules continue"
+                    )
+                elif answer is not None:
+                    seq, result, confidence = answer
+                    r.timing.gru.append(elapsed)
+                    if seq != sequence or time.monotonic() - origin > MAX_FRAME:
+                        prediction = None
+                        r.timing.confidence = None
+                        r.timing.note("expired GRU observation")
+                    else:
+                        last_neural = start
+                        r.timing.confidence = confidence if confidence > 0 else None
+                        if result:
+                            name, conf = result
+                            if conf >= 0.85 and prediction == name:
+                                candidate = (name, fast.timing.get(name, "tap"), "GRU")
+                                neural_deadline = origin + MAX_FRAME
+                            prediction = name if conf >= 0.85 else None
+                        else:
+                            prediction = None
             # Gameplay recognition is entirely local. Never substitute a model
             # response for missing calibration or an unfamiliar scene.
             familiar = (
@@ -311,6 +370,8 @@ class Pipeline:
                 confidence=conf,
                 familiar=familiar,
             )
+            if neural_deadline:
+                v = replace(v, proposal_deadline=neural_deadline)
             if not v.active and self.profile.kind == "generic" and not r.last_pause:
                 if v.unsafe:
                     r.last_pause = (
@@ -322,6 +383,15 @@ class Pipeline:
             ):
                 r.last_pause = ""
                 r.tell("Local gameplay confirmed. Resuming.")
+            # Stationary play still has background animation. Suppress input
+            # only on an identical stream after attempted movement.
+            if last_gray is None or cv2.norm(last_gray, cap.gray, cv2.NORM_INF) > 1:
+                unchanged_since = start
+            last_gray = cap.gray
+            if start - unchanged_since > 2 and r.sent and not v.unsafe:
+                v = replace(
+                    v, unsafe=True, active=False, reason="frozen frames after input"
+                )
             if self.link is not None:
                 proposed = self.link.exchange(v, self.controller.actions)
                 if self.link.latency is not None:
@@ -335,9 +405,10 @@ class Pipeline:
                     )
                 remote = proposed.action if proposed else None
             if v.unsafe:
+                last_neural = None
                 prediction = remote = example = None
-                if r.fast is not None:
-                    r.fast.reset()
+                sequence += 1
+                r.timing.confidence = None
             r.timing.views.append(time.monotonic())
             verified = sum(t.confirmed for t in v.tracks)
             r.timing.tracks = verified, len(v.tracks) - verified
@@ -423,6 +494,7 @@ class Pipeline:
                 return
             if now - v.frame.start > MAX_FRAME or gen != self.invalid:
                 r.timing.expired += 1
+                r.timing.note("stale perception")
                 continue
             try:
                 c.applied(self.sent.get_nowait())
@@ -438,11 +510,14 @@ class Pipeline:
                 r.timing.setback(penalty)
                 self.record(self.event, v, unassigned, penalty)
             intent = c.plan(v)
+            r.timing.selection(now, bool(intent and not intent.maintain))
             # Revalidating on a new local view cannot refresh an older model
             # observation. Carry its original deadline through the input check.
             if intent:
                 deadlines = [v.frame.start + MAX_FRAME]
-                if intent.source == "Policy":
+                if intent.source == "Policy" or (
+                    intent.source == "GRU" and v.proposal_deadline
+                ):
                     deadlines.append(v.proposal_deadline)
                 deadlines.extend(
                     t.stamp + MAX_FRAME
@@ -458,7 +533,11 @@ class Pipeline:
 
     def release(self):
         r = self.r
-        if r.win.held or getattr(r.win, "pressed", False) is True:
+        if (
+            r.win.held
+            or getattr(r.win, "pressed", False) is True
+            or getattr(r.win, "auxiliary", False) is True
+        ):
             r.win.release()
         if self.current and r.coach:
             self.record(r.coach.ended, self.current.step, time.monotonic())
@@ -471,23 +550,20 @@ class Pipeline:
         latest = self.latest
         if v.unsafe:
             self.release()
+            self.hold(v.reason or "unsafe scene")
             return
-        if (
-            gen != self.invalid
-            or latest is None
-            or latest.epoch != v.epoch
-            or latest.frame.index != v.frame.index
-            or v.frame.index <= self.last_frame
-            or now - start > MAX_FRAME
-            or (intent is not None and now > intent.deadline)
-        ):
-            r.timing.expired += 1
-            self.release()
-            return
+        if gen != self.invalid or latest is None or latest.epoch != v.epoch:
+            return self.expired("scene invalidated")
+        if latest.frame.index != v.frame.index or v.frame.index <= self.last_frame:
+            return self.expired("superseded observation")
+        if now - start > MAX_FRAME or (intent is not None and now > intent.deadline):
+            return self.expired("proposal deadline missed")
         self.last_frame = v.frame.index
         self.last_command = start
         if not self.sent.empty():
+            r.timing.note("awaiting dispatch acknowledgement")
             return
+        continuing = False
         if self.current and now < r.held_until:
             old = self.current.intent
             continuing = (
@@ -507,11 +583,42 @@ class Pipeline:
             elif intent is not None and (
                 intent.label == old.label or intent.priority < old.priority
             ):
+                if intent.label != old.label:
+                    self.hold("higher priority hold", True)
                 return
         if self.current:
             self.release()
         # A continuity hint may maintain a live hold, never re-arm a released one.
         if intent is None or intent.maintain:
+            controller = self.controller
+            self.hold(
+                v.reason
+                or (
+                    "hold expired"
+                    if intent
+                    else (
+                        "hold-position objective"
+                        if controller.hold_position
+                        else (
+                            "objective reached"
+                            if controller.goal_reached
+                            else (
+                                r.last_pause
+                                if controller.stalled and r.last_pause
+                                else (
+                                    "no safe threat response"
+                                    if v.enemy or v.danger
+                                    else (
+                                        "no mapped route or confident proposal"
+                                        if not controller.route
+                                        else "cooldown or blocked route"
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
             return
 
         def valid():
@@ -531,13 +638,24 @@ class Pipeline:
                 )
             )
 
-        if (
-            not valid()
-            or r.act(intent.move, intent.source, intent.extra, valid=valid) is False
-        ):
-            r.timing.expired += 1
+        try:
+            if (
+                not valid()
+                or r.act(intent.move, intent.source, intent.extra, valid=valid) is False
+            ):
+                return self.expired("lost freshness at input check")
+        except Exception as exc:
+            self.hold(
+                "input refused · "
+                + (str(exc)[:90] if isinstance(exc, Stop) else type(exc).__name__),
+                True,
+            )
             self.release()
-            return
+            raise
+        if self.idle_at and now - self.idle_at > 0.5:
+            r.tell("Action resumed · " + intent.source)
+        self.idle_at = 0
+        r.timing.renewals += int(continuing)
         sent = time.monotonic()
         r.timing.ages.append(now - start)
         r.timing.add(intent.source, start, cost, now, True)
@@ -606,6 +724,14 @@ class Pipeline:
                 for t in self.workers[1:]:
                     t.join(timeout=0.25)
                 try:
+                    if self.neural:
+                        self.neural.close()
+                        # Never reuse a policy whose worker may still be in predict().
+                        self.neural.thread.join(timeout=0.025)
+                        if self.r.fast is not None and self.neural.thread.is_alive():
+                            self.r.fast = None
+                            self.r.timing.policy = "Local rules"
+                            self.r.timing.confidence = None
                     self.drain(writer)
                     if r.rewards:
                         r.rewards.db.commit()

@@ -1,6 +1,7 @@
 """Tk front end. All display work happens on the main thread."""
 
 import io
+import os
 
 import time
 
@@ -15,7 +16,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageTk
 
-from . import tips, discussion, research, voice, coach
+from . import tips, discussion, research, voice, coach, devices, isolated
 from .autoplay import Run, DEMO_GOAL
 from .emergency import monitor
 from .controls import PRESETS, SLOTS, Mapping, windows
@@ -101,7 +102,7 @@ class Dashboard(Desktop):
         self.page = tk.StringVar(value="Play")
         self.objective = tk.StringVar(value="Select a window to choose an objective.")
         self.allow_mouse = tk.BooleanVar()
-        self.background = tk.BooleanVar(value=True)
+        self.input_mode=tk.StringVar(value="Isolated Session" if isolated.active else self.prefs["input_mode"])
         self.selected = None
         self.demo = None
         self.mapping = Mapping.preset(self.prefs["preset"])
@@ -122,9 +123,8 @@ class Dashboard(Desktop):
         self.observe_goal = tk.StringVar()
         self.state = tk.StringVar(value="Ready")
         self.control = []
-        from .backend.lab import ROOT
 
-        self.lab_enabled = tk.BooleanVar(value=(ROOT / "vision/bin/python").is_file())
+        self.lab_enabled = tk.BooleanVar(value=False)
         left, monitor = self.shell()
         self.view = tk.Label(
             monitor,
@@ -184,7 +184,7 @@ class Dashboard(Desktop):
         self.log.pack(fill="both", expand=True)
         self.page.trace_add("write", lambda *_: self.populate())
         self.show("Dashboard")
-        self.tell("Select a game in Play or open the demo. F8 always stops control.")
+        self.tell("Select a game in Play or open the demo. Use Emergency stop or F8 in the game.")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind("<F8>", lambda e: self.emergency())
         root.bind(
@@ -257,7 +257,6 @@ class Dashboard(Desktop):
             self.game_name.set("")
             self.video.set("")
             self.allow_mouse.set(False)
-            self.background.set(False)
             if not preferred and (announce or old.browser):
                 self.tell("Window or tab changed. Select the game window again.")
         self.selected = target
@@ -280,10 +279,9 @@ class Dashboard(Desktop):
             self.tip_topic.set("auto")
             if target.browser:
                 self.tell(
-                    "Browser selected. Keep the game tab active. A title change stops control."
+                    "Browser selected. Use Observe Only. A title change stops capture."
                 )
         self.allow_mouse.set(False)
-        self.background.set(True)
         self.resolve_plan(search=True)
         self.describe()
         if self.page.get() == "Play":
@@ -429,10 +427,11 @@ class Dashboard(Desktop):
             self.demo = subprocess.Popen(
                 [
                     sys.executable,
-                    str(Path(__file__).with_name("demo.py")),
+                    "-m","gamesight.demo",
                     "--control-pipe",
                 ],
                 stdin=subprocess.PIPE,
+                cwd=Path(__file__).resolve().parents[1],
                 bufsize=0,
                 start_new_session=True,
             )
@@ -449,6 +448,23 @@ class Dashboard(Desktop):
                 self.root.after(200, lambda: find(attempt + 1))
 
         self.root.after(300, find)
+
+    def choose_input(self):
+        mode=self.input_mode.get()
+        if not isolated.active:
+            self.pref("input_mode",mode)
+        self.populate()
+
+    def launch_private(self):
+        from tkinter import filedialog,messagebox
+        if not isolated.supported():
+            self.tell("Isolated Session needs GNOME Wayland, Xwayland and xauth.")
+            return
+        path=filedialog.askopenfilename(parent=self.root,title="Choose an authorized offline game executable")
+        if not path or not os.access(path,os.X_OK):
+            return
+        if messagebox.askyesno("Launch private display",f"Run this trusted executable on a separate Xwayland display? Only for authorized offline games. This isolates input, not files.\n{path}",default="no"):
+            subprocess.Popen([sys.executable,"-B","-m","gamesight.isolated",path],cwd=Path(__file__).resolve().parents[1],start_new_session=True)
 
     def game_page(self, p, page, field, helptext):
         def row():
@@ -541,7 +557,6 @@ class Dashboard(Desktop):
                 p,
                 text="Allow mouse movement and left clicks",
                 variable=self.allow_mouse,
-                command=lambda: self.background.set(False),
                 bg=PANEL,
                 fg=TEXT,
                 selectcolor=WELL,
@@ -551,21 +566,14 @@ class Dashboard(Desktop):
             )
             mouse.pack(anchor="w", pady=(0, 7))
             self.control.append(mouse)
-            bg_keys = tk.Checkbutton(
-                p,
-                text="Background input · Beacon Run only",
-                variable=self.background,
-                command=lambda: self.allow_mouse.set(False),
-                bg=PANEL,
-                fg=TEXT,
-                selectcolor=WELL,
-                activebackground=PANEL,
-                activeforeground=MINT,
-                font=("Ubuntu", 10),
-            )
-            if self.is_demo():
-                bg_keys.pack(anchor="w")
-            self.control.append(bg_keys)
+            chooser=row()
+            label(chooser,"Input",10,TEXT,True).pack(side="left")
+            modes=ttk.Combobox(chooser,state="readonly",textvariable=self.input_mode,values=devices.MODES,width=16)
+            modes.pack(side="left",padx=6)
+            modes.bind("<<ComboboxSelected>>",lambda e:self.choose_input())
+            if not isolated.active:
+                button(chooser,"Launch isolated",self.launch_private).pack(side="right")
+            label(p,devices.describe(self.input_mode.get())+" · next run",9,MUTED,wraplength=360).pack(anchor="w")
             temporal = tk.Checkbutton(
                 p,
                 text="Temporal GRU · experimental",
@@ -917,7 +925,20 @@ class Dashboard(Desktop):
             and self.selected.pid == self.demo.pid
             and self.selected.title == "Beacon Run"
         )
-        if custom in ("play", "step") and not local_demo:
+        requested=self.input_mode.get()
+        observe=mode=="autoplay" and requested=="Observe Only"
+        if mode=="continuous" and (requested not in ("Foreground","Automatic") or isolated.active):
+            self.tell("Continuous rotation requires an authorized foreground Steam session.")
+            return
+        if custom in ("play","step") and not observe:
+            try:
+                if requested=="Observe Only":
+                    raise Stop("Observe Only disables calibration input.")
+                devices.resolve(requested,self.selected,local_demo and custom=="play")
+            except Stop as exc:
+                self.tell(str(exc))
+                return
+        if custom in ("play", "step") and not local_demo and not observe:
             from tkinter import messagebox
 
             if not messagebox.askyesno(
@@ -949,6 +970,8 @@ class Dashboard(Desktop):
             return
         session = bool(custom or mode in ("test", "watch", "portal"))
         name, resources = self.workload(mode)
+        if observe:
+            name="Observe only"
         reason = self.jobs.conflict(mode, resources)
         if reason:
             self.tell(reason)
@@ -985,7 +1008,7 @@ class Dashboard(Desktop):
         goal = self.observe_goal.get()[:300]
         topic = self.tip_topic.get()
         auto_tips = self.auto_tips.get()
-        background = self.background.get() and local_demo
+        background = local_demo and custom=="play" and (requested=="Background" or requested=="Automatic" and not isolated.active)
         temporal = self.temporal.get()
         auto_learning = self.auto_learning.get()
         lab_enabled = self.lab_enabled.get()
@@ -1018,6 +1041,10 @@ class Dashboard(Desktop):
                 job.report(line)
                 self.tell(line)
 
+            if observe:
+                devices.resolve(requested,target,observe=True)
+                with monitor(stop,report):
+                    return devices.observe(target,layout,timeline,stop,report,fps,seconds)
             guide = research.load(public)
             if mode == "research":
                 return research.study(public, video, stop, report)
@@ -1065,6 +1092,7 @@ class Dashboard(Desktop):
                     background=background,
                 )
                 self.game = game
+                game.input_mode=requested
                 game.paused = job.paused
                 if custom in ("play", "preview"):
                     game.prompt_goal = (public + " · " if public else "") + objective
@@ -1145,7 +1173,7 @@ class Dashboard(Desktop):
             work,
             finish,
             route if mode == "chat" else ("Controller" if session else "Local worker"),
-            mode == "autoplay",
+            mode == "autoplay" and not observe,
         )
         if job and session:
             self.stop = job.stop

@@ -202,14 +202,16 @@ if os.environ.get("GV_TEST_DEMO")=="1":
             assert "Game lost focus" not in log and "· 0 input attempts ·" not in log
             assert "Active gameplay unconfirmed" not in log and "· 0 matching marker moves" not in log
             assert "Window-only controls" in log
-            app.background.set(False)
+            app.input_mode.set("Foreground")
             app.start("autoplay")
             subprocess.run(["xdotool","windowfocus",str(xid)],check=True)
-            until(lambda:app.log.get("1.0","end").count("Window-only controls")>=2,4)
+            # The backend announcement precedes focus acquisition and the first action.
+            # Exercise loss of an established hold, never the initial focus wait.
+            until(lambda: app.game and not app.game.background and app.game.sent > 0, 5)
             root.focus_force()
             until(lambda:"Waiting for game focus" in app.log.get("1.0","end"),4)
             subprocess.run(["xdotool","windowfocus",str(xid)],check=True)
-            until(lambda:"AI resumed" in app.log.get("1.0","end"),4)
+            until(lambda:"Control returned" in app.log.get("1.0","end"),4)
             try:
                 subprocess.run(["xdotool","keydown","a"],check=True)
                 until(lambda:"Manual control · AI resumes" in app.log.get("1.0","end"),4)
@@ -218,12 +220,12 @@ if os.environ.get("GV_TEST_DEMO")=="1":
                 time.sleep(.65)
             finally:
                 subprocess.run(["xdotool","keyup","a"],check=True)
-            until(lambda:app.log.get("1.0","end").count("AI resumed")>=2,4)
+            until(lambda:app.log.get("1.0","end").count("Control returned")>=2,4)
             assert "manual examples" in app.log.get("1.0","end"),app.log.get("1.0","end")
             learned=app.mapping.memory(app.selected)
             print("Manual examples saved and reloaded:",learned.count)
             assert learned.count>=5 and learned.moves[learned.y[0]]=="left|none"
-            until(lambda:"Beacon collected" in app.log.get("1.0","end").split("AI resumed")[-1],9)
+            until(lambda:"Beacon collected" in app.log.get("1.0","end").split("Control returned")[-1],9)
             subprocess.run(["xdotool","key","F8"],check=True)
             until(lambda:app.worker is None,4)
             print("Manual pause, automatic resume, collection and F8 verified")

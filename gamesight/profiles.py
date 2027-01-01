@@ -321,6 +321,7 @@ class View:
     track_travel: bool = False
     reach: int = 10
     navigation: str = "horizontal"
+    reason: str = ""
 
 
 def locate(bgr, color, *, fragmented=False):
@@ -585,6 +586,23 @@ class Detector:
             path=points.get("path"),
             size=size,
             track_travel=rules.track_travel,
+            reason=(
+                calibration.reason
+                if calibration and calibration.reason
+                else (
+                    "death indicator"
+                    if death
+                    else (
+                        "menu or overlay"
+                        if unsafe and world
+                        else (
+                            "missing calibrated play cues"
+                            if not world
+                            else "confirming scene" if self.stable < 2 else ""
+                        )
+                    )
+                )
+            ),
             navigation=rules.navigation,
             reach=rules.reach if rules.pickup == "interact" else 10,
         )

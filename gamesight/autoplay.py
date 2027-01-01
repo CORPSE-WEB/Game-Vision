@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from .performance import Timing
+from . import devices
 from . import models, storage, tips, tracking, coach
 from .controls import OFFSETS, POINTER, GameWindow, WindowChanged, identity
 from .frames import preview
@@ -148,9 +149,9 @@ class Run:
         self.target, self.layout, self.mode = target, layout, mode
         self.goal, self.seconds, self.mouse = goal, seconds, mouse
         self.prompt_goal = self.goal
+        self.input_mode="Background" if background else "Automatic"
         self.background = mode == "play" and background
-        if self.background and mouse:
-            raise ValueError("Background mode supports keyboard controls only.")
+
         self.training = training
         self.beacons = 0
         self.demo_controller = False
@@ -307,14 +308,11 @@ class Run:
                 watch = getattr(self.win, "watch", None)
                 if watch and isinstance(getattr(self.win,"codes",None),dict):
                     watch.arm(self.held_until,[self.win.codes[k] for k in keys | self.win.held],d.button=="click")
-            if keys:
-                self.win.set_keys(keys)
-            if d.button in POINTER:
-                if d.button=="click" and (d.duration=="hold" or getattr(self,"pipeline",None)):
+            if keys or d.button in POINTER:
+                held_click=d.button=="click" and bool(d.duration=="hold" or getattr(self,"pipeline",None))
+                if held_click:
                     self.held_until=time.monotonic()+HOLD[d.duration]
-                    self.win.pointer(d.button,d.x,d.y,hold=True)
-                else:
-                    self.win.pointer(d.button, d.x, d.y)
+                devices.send(self.win,devices.Action(tuple(keys),d.button if d.button in POINTER else "",d.x,d.y),hold=held_click)
             if keys or d.button in POINTER:
                 self.sent += 1
                 watch=getattr(self.win,"watch",None)
@@ -549,6 +547,8 @@ class Run:
         if self.game and self.language_enabled:
             self.tell(f"Local DeepSeek tips · {self.game} · F7 requests a tip")
 
+        if self.live and not self.mouse and "attack" not in self.allowed.buttons and not self.demo_controller:
+            self.tell("Mouse disabled · no mapped attack · avoidance only. Enable mouse in Play for aimed combat.")
         self.manual_memory=memory
         from .backend.lab import open_observer
         self.observer=open_observer(self)
@@ -562,9 +562,11 @@ class Run:
                     raise ValueError("Simulation checkpoint cannot drive live input")
                 self.trial=Trial(path,self.goal)
                 self.fast=fast
+                self.timing.policy="GRU"
                 self.tell("GRU loaded · validated foreground chords")
-            except (OSError,KeyError,ValueError) as exc:
-                self.tell(f"GRU unavailable · {exc}")
+            except Exception as exc:
+                self.timing.policy="Local rules"
+                self.tell(f"GRU unavailable · {type(exc).__name__} · using local visual rules")
         from . import motion
         self.history=motion.History()
         self.timeline.motion=self.history
@@ -593,6 +595,9 @@ class Run:
         self.previous = "none"
         self.last_observation = ""
         self.unresponsive = self.wait_count = 0
+        self.timeline.detail = "Focus lost" if isinstance(cause,FocusAway) else "Manual control"
+        self.timing.note(self.timeline.detail)
+        self.timing.confidence=None
         self.tell("Waiting for game focus · Session still running." if isinstance(cause,FocusAway)
                   else "Manual control · AI resumes after key release.")
         since = None
@@ -627,7 +632,9 @@ class Run:
                             self.tell(f"Recorded {count} manual examples · {self.manual_memory.count} available")
                         else:
                             self.tell("Skipped demonstration · gameplay was not confirmed.")
-                    self.tell("AI resumed · Checking the current view.")
+                    self.timeline.detail = "Reacquiring local scene"
+                    self.last_pause=""
+                    self.tell("Control returned · validating fresh gameplay cues")
                     return
             except FocusAway:
                 since=None
@@ -1056,7 +1063,7 @@ class Run:
             self.held_until = time.monotonic() + HOLD["step"]
             if getattr(self.win,"watch",None) and isinstance(self.win.codes,dict):
                 self.win.watch.arm(self.held_until,[self.win.codes[k] for k in keys],False)
-            self.win.set_keys(set(keys))
+            devices.send(self.win,devices.Action(tuple(keys)))
             self.sent += 1
             self.tick(self.held_until)
         except ManualInput:
@@ -1066,14 +1073,28 @@ class Run:
         self.tell(f"Sent {keys[0]} for one step. If nothing moved, check the game's right key and focus.")
 
     def _run(self):
+        from . import isolated
+        paired=bool(self.demo_controller and getattr(self,"demo_pipe",None))
+        selected=devices.resolve(self.input_mode,self.target,paired,not self.live)
+        if self.live and selected=="Observe Only":
+            raise Stop("Observe Only cannot start a control session")
+        self.background=selected=="Background"
+        self.timing.backend=devices.describe(selected)
+        self.tell(self.timing.backend)
         if not self.demo_controller:
             self.layout=self.layout.configured(self.target)
             self.allowed=self.allowed.configured(self.target)
         with closing(GameWindow(self.target, self.allowed, self.live,
                                 foreground=not self.background)) as win:
             self.win = win
+            win.timing=self.timing
+            if self.background:
+                win.demo_pipe=self.demo_pipe
+                os.set_blocking(win.demo_pipe.fileno(),False)
+            if self.live and isolated.active:
+                isolated.active.focus(win)
             win.require_focus = not self.demo_controller
-            if self.live and not self.demo_controller and hasattr(win,"enable_watch"):
+            if self.live and not self.background and hasattr(win,"enable_watch"):
                 win.enable_watch(self.stop)
             if self.mode == "step":
                 return self.test_step()
@@ -1087,7 +1108,9 @@ class Run:
                 self.prompt_goal="Counter-Strike 2 · "+self.goal
                 self.tell("CS2 · Use Practice with bots. Spawn as a player, close menus and focus the game for keyboard input.")
             if self.background:
-                self.tell("Window-only keyboard · F8 stops." if self.demo_controller else "Focus the selected game. Input pauses on focus loss.")
+                self.tell("Paired game connection · F8 stops.")
+            elif isolated.active:
+                self.tell("Private display · Emergency stop in Game Vision or F8 in the game.")
             else:
                 self.tell(f"Focus {self.target.title[:60]}. F8 stops.")
             until = time.monotonic() + 60
@@ -1108,7 +1131,7 @@ class Run:
                 if self.demo_controller:
                     if self.allowed.keys[:4] not in (("a","d","w","s"),("Left","Right","Up","Down")):
                         raise Stop("Choose WASD or Arrows for Beacon Run.")
-                    win.demo_direct = self.live
+                    win.demo_direct = self.live and self.background
                     win.demo_pipe = getattr(self,"demo_pipe",None)
                     self.tell("Beacon Run · Tracking blue player and gold beacon locally.")
                     if win.demo_direct:

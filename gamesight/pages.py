@@ -255,7 +255,11 @@ class Pages(Configuration):
             self.telemetry.set(report)
             fields = (
                 ("Capture", "capture_fps", " fps"),
-                ("Decisions", "decisions_hz", "/s"),
+                ("Checks/s", "decisions_hz", ""),
+                ("Selected/s", "selected_hz", ""),
+                ("Inputs/s", "device_hz", ""),
+                ("Rejected", "rejected_actions", ""),
+                ("Rated +", "successes", ""),
                 ("Reaction", "reaction_ms", " ms"),
                 ("Confidence", "controller_confidence", "%"),
                 ("Reward", "reward", ""),
@@ -269,10 +273,18 @@ class Pages(Configuration):
                     value *= 100
                 if timeline.count and title == "Capture":
                     value = timeline.fps
-                if not timeline.count and title in ("Capture", "Decisions", "Reward"):
+                if not timeline.count and title in ("Capture", "Checks/s", "Reward"):
                     value = None
+                absent = "—"
+                if running and hasattr(timeline, "timing"):
+                    if title == "Reaction":
+                        absent = "No input"
+                    if title == "Confidence":
+                        absent = (
+                            "Rules" if timeline.timing.policy != "GRU" else "Warming"
+                        )
                 self.metrics_vars[title].set(
-                    f"{value:.1f}{unit}" if value is not None else "—"
+                    f"{value:.1f}{unit}" if value is not None else absent
                 )
             self.resource_note.set(
                 f"{stats['VRAM']:.1f} GiB VRAM in use"
