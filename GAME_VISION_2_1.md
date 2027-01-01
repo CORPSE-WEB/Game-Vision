@@ -2,6 +2,66 @@
 
 Local development and testing on 1 January 2027. Use only in single-player, private tests or explicitly permitted environments. See [setup and safety](README.md) and [worker boundaries, controls, label collection, rewards and rollback](REALTIME.md).
 
+## Reliability work toward 2.1.3 · unreleased
+
+Keep the 2.1.2 version until survival and safe recovery are repeatable. This round addresses the reliability milestone. No model download, driver change or server migration is required.
+
+### Failure analysis
+
+The installed baseline dispatched movement. It also spent 2,555 checks waiting at a suspected drop. The previous one-turn limit left it with no alternate after a second obstruction. A travel veto could release a defensive jump on the very next frame. Ten standalone defensive jumps averaged 15 ms between dispatch and release in that run. Defensive inputs consumed the ordinary route budget, and damage could count as collision evidence. A single count of decisions or positive rewards hid these distinctions.
+
+The [controller and input changes](REALTIME.md#defense-and-route-recovery) bound route changes by confirmed travel, remembered obstructions and time. The attack and evasion logic uses the current threat, range and cooldown. Travel interrupted by an emergency is excluded from movement evidence. Capture and input both check private-session ownership. A stale chord releases on expiry, including between device operations. Performance separates missing pipeline work, explicit vetoes, repeated proposals, new actions, renewals, physical transport writes, motion estimates and cue-confirmed goals.
+
+### Live single-player trials
+
+Ubuntu GNOME Wayland, Core Ultra 5 250KF Plus, RX 6900 XT, RADV Vulkan. Each run used a fresh copy of the same disposable Terraria world and character, classic HUD, private Xwayland, 1280 × 994 client, 640 × 497 analysis, keyboard and mouse, open exploration and an empty test memory directory. The dashboard was navigated and minimized. The controller used calibrated rules because there was no compatible GRU in this temporary layout. Language access was disabled and instrumented. The game generated different encounters on successive runs.
+
+| Build and test | Seconds | New inputs + renewals | Terrain estimates | Damage / deaths | First death after input | p95 dispatch / reaction, ms | Mean system CPU / GPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Installed baseline 6056c3a | 120.52 | 40 + 163 | 162 | 14 / 3 | 38.77 s | 2.52 / 17.41 | 16.3% / 12.7% |
+| First checkout candidate | 120.60 | 93 + 300 | 230 | 16 / 2 | 36.03 s | 4.28 / 23.70 | 17.8% / 12.6% |
+| First installed candidate | 120.55 | 221 + 235 | 145 | 23 / 3 | 33.41 s | 6.98 / 24.85 | 15.6% / 15.0% |
+| Installed with interruption filtering | 120.55 | 85 + 136 | 125 | 10 / 2 | 46.04 s | 5.59 / 24.42 | 14.4% / 11.6% |
+| Installed with stair check, before HUD fix | 120.65 | 181 + 154 | 125 | 35 / 3 | 30.69 s | 6.43 / 23.67 | 14.3% / 12.1% |
+| Final installed, overlay off | 120.60 | 230 + 131 | 86 | 13 / 3 | 33.53 s | 4.77 / 21.69 | 13.9% / 12.0% |
+| Final installed, MangoHud on | 120.65 | 62 + 188 | 174 | 12 / 2 | 47.56 s | 6.61 / 25.32 | 14.5% / 11.9% |
+
+The software p95 window contains up to 300 dispatches, including renewals. It measures capture start to input return and excludes presentation and game processing. A terrain shift is an estimate of aligned motion that can include knockback. A key event or pointer update confirms transport activity only. Damage counts are apparent health decreases, including false repeats before the HUD fix. New controller runs gave no verified goal, collection or kill. No labeled ground truth for enemy accuracy was available.
+
+The first installed candidate performed poorly. It made 25 rapid horizontal reversals between consecutive defensive actions less than 1.5 seconds apart and attributed a collision to an 18 ms interrupted recovery. With interruption filtering and a limit on overhead reversals, the next run recorded two such reversals, 19 interrupted travel actions and 249 ms mean duration across 15 standalone defensive jumps. That run still logged 2,419 suspected drop waits. Frame inspection showed some gradual paths mixed with steep falls. This prompted the additional continuous stair check and tests for holes, deep steps and sudden incoming threats. Encounter differences and changed attribution prevent a conclusion about learning or survival improvement.
+
+**Attribution error found in live play.** The first staircase trial had 863 suspected drop waits, but an independently bad reward signal. The session journal showed 17 action-linked five-to-four heart transitions in about 15 seconds, with readings bouncing back about every 0.9 seconds. Counting all 35 health events as distinct hits would be misleading. The adapted profile now waits for 1.05 seconds of consistent evidence before accepting a higher reading. Further decreases still use two frames. In the next off-overlay trial, the first life produced a descending sequence of 5, 4, 3, 2 and 1 before death. This detector still has coarse resolution. A visible damage number can precede the loss of a whole heart. Historical rewards cannot be compared directly across these builds.
+
+**Final installation without MangoHud.** The last rolling rates were 59.72 capture FPS, 59.73 perception updates/s and 59.76 checks/s. Over the full session there were 7,159 checks, 1,380 coalesced proposals, 386 selections, 361 dispatches (2.99/s), 230 new dispatches (1.91/s), 30 interrupted travel holds and 26 higher-priority hold rejections. These counters are independent. A repeated defensive proposal can be rejected while a key is held. At the transport there were 286 key presses, 286 releases and 42 pointer updates (5.09 operations/s). No expired decisions or discarded frames were recorded. New-action p95 was 24.54 ms, perception 5.88 ms, decision 0.10 ms and pre-dispatch frame age 15.81 ms. The process peaked at 168 MiB RSS. Mean GPU memory use for the system was 3.60 GiB.
+
+Frame review showed movement through the world, jumping and close-range aim at visible flying sprites. The journal recorded two detours, 12 recovery attempts, 10 rapid defensive reversals, 49 drop waits and 648 inconclusive recovery waits. Wait counts refer to individual checks. The three death indicators occurred at 33.53, 60.56 and 101.25 seconds after the first dispatch. Reward was −504 versus −478 in the baseline, with different attribution. Survival did not improve in this comparison. The baseline recorded more terrain motion. In the candidate, attack and escape scrolling cannot earn travel credit.
+
+**Final installation with MangoHud.** The overlay obscured the toolbar. Play still started and recovered after death. The test recorded 59.70 capture FPS, 59.71 checks/s, 80 key presses and releases each, two pointer updates, three priority rejections and one expired decision. New-action p95 was 26.26 ms, above target. There were 2,017 drop waits. A frame shortly before the first death showed the character above a gap with nearby enemies. The controller cannot reliably prevent a fall in combat.
+
+With MangoHud logging about every 200 ms, median in-game FPS was 60.11 over 55 samples in the 11 seconds before control and 60.10 over 589 samples during control. The fifth percentiles were 60.05 and 60.04. These intervals use approximate log start and test frame times with a one-second margin. The game was capped. The controller started after a longer initial wait to collect the idle interval. This is a within-run comparison on different scenes. It cannot establish the uncapped FPS impact target or isolate overlay overhead.
+
+**Shutdown failure.** Terraria exited with native Mono SIGSEGV (139) after a normal close request in the overlay run. Game Vision had released its inputs before the close. The log contained no native backtrace that identified the faulty library. The same close procedure exited with status 0 in all six non-overlay runs. Leave MangoHud off for this combination pending diagnosis. The application does not change global overlay settings.
+
+**Isolation.** Both final trials logged zero attempted gameplay language calls, zero held inputs at stop and no changes in sampled host pointer coordinates. The separate host entry received zero key or button events in each 118-second observation. It had focus for 5,422 of 5,796 samples without the overlay and 5,421 of 5,798 with it. Inputs continued while the controller window was minimized. Both disposable session databases passed SQLite quick checks.
+
+### Independent tests and recovery
+
+- Baseline quality run passed 212 tests and 25 subtests with 81% combined coverage. The revised suite passed 234 tests and 25 subtests with 82% combined coverage. One sandbox run could not connect to Xvfb after pytest. The full rerun with access to the isolated test display passed, including manual handoff, F8 and crash release for movement, jump and mouse. Those desktop checks used the demo.
+- In two 27-second synthetic runs with a 25-second strategy stall, both versions dispatched 108 actions, 99 during the stall, cleared the obstacle and released input. Capture-to-input p95 was 5.37 ms before and 9.45 ms after. The first attack took 23.16 and 22.76 ms respectively.
+- A separate 45.05-second development run trained and tested a disposable Beacon Run GRU with network and language calls trapped. It recorded 59.6 checks/s, 592 GRU dispatches, 28 collections, 1.73 ms p95 GRU latency, a 24.84 ms projectile response, zero calls and no held inputs at exit. These numbers describe the offline fixture only.
+- The installed source, application imports, desktop entry and preserved data were checked using the repository installer with backups retained. The existing shortcut was launched through GIO on an isolated display. The test game ran with the installed dashboard on the physical workstation. Local archives exclude the existing virtual environment, which was unchanged.
+
+### Operational limits
+
+Steam's external reporter submitted a minidump on exit after each of the first two trials. The service returned `Discarded=1` for both. Payload contents and deletion could not be verified. Subsequent tests applied a temporary Linux Landlock TCP restriction to the disposable game process and its children. Standard TCP connections outside the three Steam IPC ports were denied. This was a port filter and the existing Steam client was separate. Restricting to Unix sockets failed during game initialization. A separate network namespace or denying all TCP prevented contact with the local Steam client. A display identity mismatch aborted a launch. No user settings or system security policy were changed. No game data or crash reports are in the repository.
+
+### Release criteria
+
+- **2.1.3 remains open.** Require repeatable route recovery, stronger target discrimination, independently confirmed defense and survival across more encounters. Keyboard and pointer tests used private Xwayland. The host test wrote text locally into a separate entry. No typing into a browser, real human takeover in Terraria, desktop workspace switch or physical gamepad isolation study was performed. Native Wayland background input remains unsupported.
+- **2.2 through 2.4** depend on that evidence. Evaluate tracking, spatial estimates and calibration on labeled footage. Compare outcome-based training to a held-out baseline before policy promotion. Validate transferred skills per game and genre.
+- **2.5** still needs matched uncapped performance measurements, an eight-hour soak and a controlled signed upgrade and rollback. The existing updater stages an exact commit, checks Git integrity and requires GitHub verification, but lacks an independent signer pin and a complete atomic environment switch. It reuses the installed environment. No signing policy or release configuration changed.
+- Dedicated server work, Windows support and distribution remain later milestones. This change keeps the current application local.
+
 ## 2.1.2 dispatch, perception and input isolation
 
 **Scope.** Single-player Terraria, disposable character and world, Ubuntu GNOME Wayland, Core Ultra 5 250KF Plus, RX 6900 XT with RADV Vulkan. Captured the 1280 × 994 X client, reduced it to 640 × 497 for perception and used temporary storage. No user saves, footage, models or local databases are included. The live tests disabled language-model requests and recorded zero attempted gameplay language calls. No compatible trained GRU was present for this test layout. These are live **visual-rule fallback** results. The trained GRU test used the offline fixture below.

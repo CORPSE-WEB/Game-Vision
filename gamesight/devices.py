@@ -112,7 +112,25 @@ def describe(mode):
     }.get(mode, "Automatic · private pipe when paired, otherwise focused input")
 
 
-def send(win, action, *, hold=False):
+def send(win, action, *, hold=False, valid=None):
+    """Recheck freshness after device round trips. Releases never require a lease."""
+    if valid is None:
+        return _send(win, action, hold)
+    from .observe import RetiredInput
+
+    if not valid():
+        raise RetiredInput("Retired before dispatch")
+    win.input_valid = valid
+    try:
+        return _send(win, action, hold)
+    except Exception:
+        win.release()
+        raise
+    finally:
+        win.input_valid = None
+
+
+def _send(win, action, hold):
     """All live actions end here. Device errors must never trigger a retry on the host."""
     if getattr(win, "read_only", False) is True:
         raise Stop("Observation cannot dispatch input")
@@ -144,6 +162,7 @@ def send(win, action, *, hold=False):
             + json.dumps(dict(asdict(action), until=time.monotonic() + 0.3)).encode()
             + b"\n"
         )
+        win.check_lease()
         try:
             if len(packet) > 2048 or os.write(pipe.fileno(), packet) != len(packet):
                 raise Stop("Game adapter disconnected")

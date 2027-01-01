@@ -57,6 +57,8 @@ class Profile:
     threat_range: int = 20
     pickup: str = "contact"
     track_travel: bool = False
+    attack_range: int = 0
+    attack_interval_ms: int = 250
 
     @property
     def calibrated(self):
@@ -103,11 +105,14 @@ class Profile:
             "threat_range",
             "pickup",
             "track_travel",
+            "attack_range",
+            "attack_interval_ms",
         }:
             raise Stop("Invalid realtime profile fields")
         kind = config.get("kind", builtin.NAME if builtin else "generic")
         if not isinstance(kind, str) or kind not in ("generic", "platform", *BUILTINS):
             raise Stop("Unknown calibration")
+        custom_attack = "attack_range" in config
         if kind in BUILTINS:
             config = BUILTINS[kind].DEFAULTS | config
         route = config.get("route", "")
@@ -177,6 +182,19 @@ class Profile:
         )
         if any(type(v) is not int or not 1 <= v <= 40 for v in thresholds):
             raise Stop("Invalid distance threshold")
+        attack = config.get("attack_range", thresholds[2])
+        if not custom_attack:
+            attack = min(attack, thresholds[2])
+        interval = config.get("attack_interval_ms", 250)
+        if (
+            type(attack) is not int
+            or not 1 <= attack <= thresholds[2]
+            or type(interval) is not int
+            or not 150 <= interval <= 3000
+        ):
+            raise Stop(
+                "Attack range must fit threat range and cooldown must be 150–3000 ms"
+            )
         controls = config.get("controls", {})
         experiments = config.get("experiments", [])
         if (
@@ -288,6 +306,8 @@ class Profile:
             *thresholds,
             pickup,
             track,
+            attack if "attack_range" in config else 0,
+            interval,
         )
 
 
@@ -360,10 +380,12 @@ class Detector:
         self.wall = ""
         self.motion = 0
         self.life = self.candidate = None
+        self.candidate_since = None
 
     def reset(self):
         self.previous = None
         self.life = self.candidate = None
+        self.candidate_since = None
         self.stable = self.motion = 0
         self.wall = ""
         self.epoch += 1
@@ -456,7 +478,10 @@ class Detector:
         plugin = BUILTINS.get(rules.kind)
         calibration = plugin.inspect(bgr, cap, self.previous) if plugin else None
         if calibration and calibration.enemy and not points.get("enemy"):
-            observations.append(("enemy", calibration.enemy, 0.90, cap.start, "sprite"))
+            observations.extend(
+                ("enemy", point, 0.90, cap.start, "sprite")
+                for point in (calibration.enemy, *calibration.enemies)
+            )
         if self.templates:
             for tag, x, y, u, v, score in self.templates(bgr):
                 observations.append(
@@ -484,9 +509,20 @@ class Detector:
             death |= calibration.death
             player = calibration.player
             wall, drop, motion = calibration.wall, calibration.drop, calibration.danger
-            if self.candidate == calibration.health:
-                self.life = calibration.health
-            self.candidate = calibration.health
+            # A profile can require longer confirmation for a rising reading.
+            # Keep decreases and the first reading on the two-frame path.
+            reading = calibration.health
+            if self.candidate_since is None or self.candidate != reading:
+                self.candidate = reading
+                self.candidate_since = cap.start
+            elif (
+                self.life is None
+                or reading is None
+                or reading <= self.life
+                or cap.start - self.candidate_since
+                >= getattr(plugin, "HEALTH_RISE_SECONDS", 0.0)
+            ):
+                self.life = reading
             life = self.life
         else:
             tags = rules.colors.keys() | {s.tag for s in rules.sensors}

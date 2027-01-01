@@ -1,14 +1,15 @@
 """Evidence-based controller. No device, database or model calls in this module."""
 
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from threading import Event
 import math
 import re
 
 import cv2
 
 from . import tracking
-from .navigation import Navigation, approach, away, pickup_ready
+from .navigation import Navigation, RouteMemory, approach, away, pickup_ready
 from .backend.vision import Decision, HOLD
 
 
@@ -36,6 +37,8 @@ class Applied:
     intent: Intent
     view: object
     sent: float
+    # Only the input owner sets this signal, before a shortened key release.
+    interrupted: Event = field(default_factory=Event, compare=False, repr=False)
 
 
 def aligned(a, b, direction):
@@ -49,7 +52,7 @@ def outcome(action, view):
     """Return (event, evidence) once, or abstain. A changed frame is insufficient."""
     old, move = action.view, action.intent.move
     age = view.frame.start - action.sent
-    if age <= 0 or age > 0.65:
+    if action.interrupted.is_set() or age <= 0 or age > 0.65:
         return None
     if view.death:
         return "death", "death indicator"
@@ -100,6 +103,14 @@ def outcome(action, view):
                             > math.dist(t.point, old.player) + 2
                         ):
                             return "dodge", "tracked projectile cleared player"
+    # Terrain scroll while evading or attacking cannot establish a hit,
+    # a dodge or a failed route. Only explicit combat evidence above counts.
+    if (
+        action.intent.source in ("Threat", "Retreat")
+        or move.button == "click"
+        or "attack" in move.button.split("+")
+    ):
+        return None
     if move.direction == "still":
         return None
     if old.navigation in ("egocentric", "steer"):
@@ -241,6 +252,7 @@ class Controller:
         self.last_measure = 0
         self.evade_until = 0
         self.evade_direction = ""
+        self.last_escape = None
         self.last_resource = None
         self.last_seen = 0
         self.recent = deque(maxlen=8)
@@ -248,10 +260,13 @@ class Controller:
         self.loops = 0
         self.cue_times = {}
         self.last_ack = 0
+        self.retry_interruptions = 0
         self.alive = False
         self.death_frames = 0
         self.probed = set()
-        self.detour_used = False
+        self.routes = RouteMemory()
+        self.reach = profile.attack_range or profile.threat_range
+        self.aim_range = profile.attack_range or 25
         self.pause_since = None
         self.blocked_edge = None
 
@@ -279,9 +294,34 @@ class Controller:
         self.last = action
         self.scored = False
         self.bad_health = 0
-        self.h.executed(action.intent.label, action.sent)
-        self.attempts += 1
         move = action.intent.move
+        if action.intent.source in ("Threat", "Retreat") and move.direction in (
+            "left",
+            "right",
+        ):
+            self.last_escape = (move.direction, action.sent)
+        if action.intent.source == "Detour" and self.profile.navigation == "horizontal":
+            self.routes.turned(action)
+            self.blocked_edge = None
+            self.stalled = False
+            self.pause_since = None
+            self.attempts = self.recovery = 0
+            self.route = move.direction
+            self.r.last_pause = ""
+            self.r.tell("Changing route after confirmed obstruction · " + self.route)
+        if (
+            action.intent.source not in ("Threat", "Retreat")
+            and move.direction != "still"
+        ):
+            self.h.executed(action.intent.label, action.sent)
+            self.attempts += 1
+        if (
+            self.stalled
+            and action.intent.source == "Retreat"
+            and self.profile.navigation == "horizontal"
+            and not self.routes.escape
+        ):
+            self.routes.escape = action
         if action.intent.source in ("Recovery", "Obstacle", "Detour"):
             self.probed.add(action.intent.label)
         if action.intent.source == "Recovery":
@@ -290,16 +330,33 @@ class Controller:
         if "jump" in (*move.button.split("+"), *action.intent.extra):
             self.next_jump = action.sent + 0.68
         if move.button == "click" or "attack" in move.button.split("+"):
-            self.next_attack = action.sent + 0.25
+            self.next_attack = action.sent + self.profile.attack_interval_ms / 1000
         if "interact" in move.button.split("+"):
             self.next_interact = action.sent + 1
-        if move.direction in ("left", "right"):
-            if action.intent.source not in ("Threat", "Retreat"):
-                self.recent.append((action.sent, move.direction, action.view))
+        if move.direction in ("left", "right") and action.intent.source not in (
+            "Threat",
+            "Retreat",
+        ):
+            self.recent.append((action.sent, move.direction, action.view))
             self.route_lock = action.sent + 1.1
 
     def evaluate(self, view):
         a = self.last
+        if a and a.interrupted.is_set():
+            # A short, superseded step isn't evidence of collision or travel.
+            # Permit a limited retry, with normal hazard/cooldown checks.
+            if (
+                not self.scored
+                and self.retry_interruptions < 2
+                and a.intent.source in ("Recovery", "Obstacle")
+            ):
+                self.retry_interruptions += 1
+                self.attempts = max(0, self.attempts - 1)
+                if a.intent.source == "Recovery":
+                    self.recovery = max(0, self.recovery - 1)
+            self.last = None
+            self.scored = True
+            return
         if not a or self.scored or view.frame.start <= a.sent:
             return
         if (
@@ -330,6 +387,8 @@ class Controller:
                 self.loop_until = view.frame.start + 3
                 self.recent.clear()
                 result = "loop", "repeated reversals to same scene"
+        if a.interrupted.is_set():
+            return
         if not result:
             if view.health and a.view.health and view.health >= a.view.health:
                 self.bad_health = 0
@@ -358,8 +417,10 @@ class Controller:
                 self.stalled = False
             h.successes += int(a.intent.source == "Recovery")
             h.jumps += int("jump" in a.intent.label)
-        else:
+        elif event in ("blocked", "stuck", "loop"):
+            # Damage is a real setback, but doesn't prove the route was blocked.
             h.failed(a.intent.label, view.frame.start)
+        self.routes.progress(a, event, evidence)
         self.skills.observe(a, event, evidence)
         self.replay.record(a.intent.state, a.intent.label, event)
         return a, event, evidence
@@ -390,6 +451,7 @@ class Controller:
         now = v.frame.start
         if v.unsafe or self.epoch != v.epoch:
             self.epoch = v.epoch
+            self.routes.escape = None
             self.last = None
             self.attempts = self.recovery = self.bad_health = 0
             self.recent.clear()
@@ -397,6 +459,7 @@ class Controller:
             self.goal_reached = False
             self.route_lock = 0
             self.evade_until = self.loop_until = 0
+            self.last_escape = None
             self.stalled = False
             self.h.progress(now)
             self.objective = ""
@@ -448,9 +511,23 @@ class Controller:
                 and math.dist(player, v.enemy) < self.profile.threat_range
             )
         )
-        # An open-ended horizontal goal can change route once, and only
-        # with current hazard or failed-travel evidence. Never override a
-        # requested direction, a menu, a completed goal or a remote policy.
+        # Change an open route only with hazard or failed-travel evidence.
+        # Respect fixed directions, menus, completed goals and remote policies.
+        if (
+            self.stalled
+            and not threatened
+            and not self.goal_reached
+            and now >= self.evade_until
+            and not gather
+            and direction not in ("still", v.drop, v.wall)
+            and self.routes.displaced(v)
+        ):
+            self.stalled = False
+            self.blocked_edge = None
+            self.recovery = self.attempts = 0
+            self.h.progress(now)
+            self.r.last_pause = ""
+            self.r.tell("Terrain shifted during escape · checking route again")
         if self.stalled and self.pause_since is None:
             self.pause_since = now
         if not self.stalled:
@@ -462,7 +539,7 @@ class Controller:
             and self.pause_since is not None
             and now - self.pause_since > 0.8
             and not self.explicit_route
-            and not self.detour_used
+            and not getattr(self.r, "policy_link", None)
             and axes == "horizontal"
             and direction in ("right", "left")
             and not gather
@@ -472,6 +549,7 @@ class Controller:
                 or v.wall == direction
                 or self.h.failures
             )
+            and self.routes.permits(v, direction)
         ):
             alt = "left" if direction == "right" else "right"
             if (
@@ -480,21 +558,28 @@ class Controller:
                 and self.h.avoid.get(alt + "|none", 0) <= now
                 and self.replay.score("open", alt + "|none") >= 0
             ):
-                self.detour_used = True
-                self.blocked_edge = None
-                self.stalled = False
-                self.attempts = self.recovery = 0
-                self.route = alt
-                self.last = None
-                self.route_lock = 0
-                self.r.last_pause = ""
-                self.r.tell("Changing route after confirmed obstruction · " + alt)
                 return Intent(
                     Decision("safe alternate route", alt, "none", "step"),
                     "Detour",
                     75,
                     "wall",
                 )
+        # A route veto must not truncate a safe defensive jump after one
+        # frame. A newly observed hazard still interrupts it immediately.
+        if (
+            not threatened
+            and self.last
+            and self.last.intent.source in ("Threat", "Recovery", "Obstacle")
+            and self.last.intent.move.button == "jump"
+            and now - self.last.sent < HOLD[self.last.intent.move.duration] - 0.02
+            and self.last.intent.move.direction not in (v.drop, self.blocked_edge)
+            and (
+                self.last.intent.source != "Threat"
+                or self.last.intent.move.direction != v.wall
+            )
+            and not (self.scored and self.h.failures)
+        ):
+            return replace(self.last.intent, maintain=True)
         if (
             (self.stalled or self.goal_reached)
             and not threatened
@@ -511,7 +596,12 @@ class Controller:
             self.r.last_pause = "No confirmed progress · take over or change the route"
             self.r.tell(self.r.last_pause)
             return None
-        if v.drop and v.drop == direction and not threatened:
+        if (
+            v.drop
+            and v.drop == direction
+            and not threatened
+            and now >= self.evade_until
+        ):
             self.blocked_edge = direction
             self.stalled = True
             self.r.last_pause = "Steep drop ahead · travel paused"
@@ -521,30 +611,54 @@ class Controller:
         close = lambda p, d: player and p and math.dist(player, p) < d
         # Priority 100 is reserved for release above. Recompute targets every frame.
         if threatened or now < self.evade_until:
-            if now >= self.evade_until and (
+            if (now >= self.evade_until or v.incoming or v.lost_health) and (
                 v.incoming
                 or v.lost_health
                 or self.bad_health >= 2
                 or close(
                     v.enemy,
-                    7 if self.r.mouse or "attack" in self.layout.buttons else 13,
+                    (
+                        max(7, self.profile.threat_range * 0.65)
+                        if self.reach < self.profile.threat_range
+                        else (
+                            7 if self.r.mouse or "attack" in self.layout.buttons else 13
+                        )
+                    ),
                 )
             ):
-                threat = v.enemy or next(
+                threat = next(
                     (
                         t.point
                         for t in v.tracks
                         if t.tag == "projectile" and t.incoming(player)
                     ),
-                    None,
+                    v.enemy,
                 )
                 if player and threat:
                     escape = away(player, threat, axes)
-                    if escape in self.layout.moves and escape not in (v.drop, v.wall):
+                    # A flier crossing overhead can alternate sides every few
+                    # frames. Let it pass before committing to a reversal.
+                    # A new contact, damage or projectile can always interrupt.
+                    crossing = (
+                        axes == "horizontal"
+                        and self.last_escape
+                        and self.last_escape[0] != escape
+                        and now - self.last_escape[1] < 1.0
+                        and not (v.incoming or v.lost_health)
+                        and abs(threat[1] - player[1]) > 3
+                    )
+                    if (
+                        not crossing
+                        and escape in self.layout.moves
+                        and escape not in (v.drop, v.wall, self.blocked_edge)
+                    ):
                         self.evade_direction = escape
                         self.evade_until = now + (
                             0.50 if self.skills.prefers("evade") else 0.38
                         )
+                    else:
+                        self.evade_direction = direction = "still"
+                        self.evade_until = now
             if now < self.evade_until:
                 direction = self.evade_direction
             if (
@@ -560,7 +674,7 @@ class Controller:
                 and now >= self.next_jump
                 else ()
             )
-            if close(v.enemy, self.profile.threat_range) and now >= self.next_attack:
+            if close(v.enemy, self.reach) and now >= self.next_attack:
                 x, y = map(round, v.enemy)
                 click = self.r.mouse and 6 <= x <= 94 and 12 <= y <= 93
                 strike = "attack" in self.layout.buttons
@@ -584,7 +698,13 @@ class Controller:
                         "threat",
                         extras,
                     )
-            if extras:
+            if extras and (
+                self.reach == self.profile.threat_range
+                or v.incoming
+                or v.lost_health
+                or v.danger
+                or close(v.enemy, 10)
+            ):
                 return Intent(
                     Decision("evade", direction, "jump", "step"), "Threat", 90, "threat"
                 )
@@ -592,10 +712,20 @@ class Controller:
             self.last
             and self.last.intent.priority >= 75
             and now - self.last.sent < HOLD[self.last.intent.move.duration] - 0.02
+            and not (
+                (v.incoming or v.lost_health)
+                and direction != self.last.intent.move.direction
+            )
         ):
             move = self.last.intent.move
+            if self.last.intent.source == "Retreat" and (
+                now >= self.evade_until or direction != move.direction
+            ):
+                return None
+            if threatened and self.last.intent.source not in ("Threat", "Retreat"):
+                return None
             if move.button == "click" and (
-                not close(v.enemy, self.profile.threat_range)
+                not close(v.enemy, self.reach)
                 or math.dist(v.enemy, (move.x, move.y)) > 3
             ):
                 return None
@@ -603,9 +733,7 @@ class Controller:
                 close(v.interact, self.profile.reach) or pickup_ready(v, self.profile)
             ):
                 return None
-            if move.button == "attack" and not close(
-                v.enemy, self.profile.threat_range
-            ):
+            if move.button == "attack" and not close(v.enemy, self.reach):
                 return None
             if (
                 v.drop
@@ -620,7 +748,16 @@ class Controller:
             if direction == "still":
                 return None
             return Intent(
-                Decision("clear threat", direction, "none", "tap"),
+                Decision(
+                    "clear threat",
+                    direction,
+                    "none",
+                    (
+                        "step"
+                        if axes == "horizontal" and self.evade_until - now > 0.20
+                        else "tap"
+                    ),
+                ),
                 "Retreat",
                 85,
                 "threat",
@@ -735,7 +872,7 @@ class Controller:
             allowed = v.example[0] in self.actions or (
                 self.r.mouse
                 and v.example[0] == proposed + "|aim_attack"
-                and close(v.enemy, 25)
+                and close(v.enemy, self.aim_range)
             )
             approaches = not (gather and player and v.resource) or aligned(
                 player, v.resource, proposed
@@ -879,7 +1016,11 @@ class Controller:
             if neural and (not v.active or v.confidence < 0.85):
                 return None
             if neural and name == direction + "|aim_attack":
-                if self.r.mouse and close(v.enemy, 25) and now >= self.next_attack:
+                if (
+                    self.r.mouse
+                    and close(v.enemy, self.aim_range)
+                    and now >= self.next_attack
+                ):
                     x, y = map(round, v.enemy)
                     if 6 <= x <= 94 and 12 <= y <= 93:
                         return Intent(
@@ -900,7 +1041,7 @@ class Controller:
                     and ("jump" not in b.split("+") or now >= self.next_jump)
                     and (
                         "attack" not in b.split("+")
-                        or close(v.enemy, 25)
+                        or close(v.enemy, self.aim_range)
                         and now >= self.next_attack
                     )
                     and (

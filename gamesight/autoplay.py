@@ -20,7 +20,7 @@ from . import models, storage, tips, tracking, coach
 from .controls import OFFSETS, POINTER, GameWindow, WindowChanged, identity
 from .frames import preview
 from .learning import Lessons, Outcomes, Stuck, Demonstration
-from .observe import FocusAway, ManualInput, Stop, TransientView
+from .observe import FocusAway, ManualInput, RetiredInput, Stop, TransientView
 from .storage import exclusive
 
 from .backend.vision import (
@@ -312,8 +312,12 @@ class Run:
                 held_click=d.button=="click" and bool(d.duration=="hold" or getattr(self,"pipeline",None))
                 if held_click:
                     self.held_until=time.monotonic()+HOLD[d.duration]
-                devices.send(self.win,devices.Action(tuple(keys),d.button if d.button in POINTER else "",d.x,d.y),hold=held_click)
-            if keys or d.button in POINTER:
+                action = devices.Action(tuple(keys), d.button if d.button in POINTER else "", d.x, d.y)
+                try:
+                    devices.send(self.win, action, hold=held_click, valid=valid)
+                except RetiredInput:
+                    self.held_until = 0
+                    return False
                 self.sent += 1
                 watch=getattr(self.win,"watch",None)
                 if watch and hasattr(self.win,"codes") and isinstance(self.win.codes,dict):

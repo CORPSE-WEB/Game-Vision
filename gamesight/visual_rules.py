@@ -21,6 +21,7 @@ class Scene:
     danger: bool = False
     enemy: tuple | None = None
     reason: str = ""
+    enemies: tuple = ()
 
 
 def blobs(mask, min_area, max_area):

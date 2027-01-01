@@ -135,6 +135,12 @@ class Timing:
         self.misses = self.expired = self.dropped = 0
         self.captures = deque(maxlen=180)
         self.views = deque(maxlen=180)
+        self.perception = deque(maxlen=300)
+        self.new_actions = deque(maxlen=300)
+        self.scene = "Waiting for a fresh view"
+        self.combat = ""
+        self.events = {}
+        self.coalesced = self.interruptions = 0
         self.ages = deque(maxlen=300)
         self.gru = deque(maxlen=180)
         self.rewards = deque(maxlen=180)
@@ -154,6 +160,25 @@ class Timing:
         self.policy = "Local rules"
         self.last_reason = ""
         self._count_lock = threading.Lock()
+
+    def observe(self, view, objective, combat):
+        state = view.reason if not view.active or view.unsafe else "active"
+        threats = []
+        if view.enemy and view.player:
+            distance = math.dist(view.player, view.enemy)
+            threats.append(f"enemy candidate {distance:.1f}% away")
+        if view.incoming:
+            threats.append("incoming projectile")
+        if view.lost_health:
+            threats.append("health loss")
+        if view.danger:
+            threats.append("nearby motion")
+        self.combat = combat
+        self.scene = " · ".join([state or "unconfirmed", objective, *threats])
+
+    def evidence(self, event):
+        with self._count_lock:
+            self.events[event] = self.events.get(event, 0) + 1
 
     def note(self, reason, *, rejected=False):
         with self._count_lock:
@@ -194,6 +219,7 @@ class Timing:
         rejections, _ = self.counts()
         with self._count_lock:
             sends = self.device_counts.copy()
+            events = self.events.copy()
             rate = self.recent(self.device_events)
         values = dict(
             device_hz=rate,
@@ -203,6 +229,17 @@ class Timing:
             pointer_updates=sends.get("pointer", 0),
             cooperative_packets=sends.get("packet", 0),
             policy_checks=self.iterations,
+            coalesced_proposals=self.coalesced,
+            interrupted_travel=self.interruptions,
+            new_dispatches=self.dispatched - self.renewals,
+            movement_estimates=events.get("progress", 0),
+            deaths=events.get("death", 0),
+            damage_events=events.get("damage", 0),
+            confirmed_kills=events.get("kill", 0),
+            verified_goals=sum(
+                events.get(k, 0)
+                for k in ("kill", "dodge", "objective", "collect", "explore")
+            ),
             selected_actions=self.selected,
             dispatched_inputs=self.dispatched,
             renewed_holds=self.renewals,
@@ -228,6 +265,9 @@ class Timing:
             values["policy_latency_ms"] = float(self.link_ms)
         for name, data in (
             ("frame_age", self.ages),
+            ("perception", self.perception),
+            ("decision", [d for _, d in pred]),
+            ("new_action_reaction", self.new_actions),
             ("gru", self.gru),
             ("inference", self.inference),
         ):
@@ -248,10 +288,12 @@ class Timing:
         self.reward += reward
         self.rewards.append(self.reward)
 
-    def add(self, source, start, infer, dispatch, live):
+    def add(self, source, start, infer, dispatch, live, *, renewal=False):
         now = time.monotonic()
         self.rows.append((source, now, infer, now - dispatch, now - start, live))
         self.dispatched += int(live)
+        if live and not renewal:
+            self.new_actions.append(now - start)
 
     def summary(self):
         import numpy as np
@@ -260,6 +302,21 @@ class Timing:
         counts = self.counters()
         rejected, waits = self.counts()
         extra = [self.backend + " · " + self.policy]
+        if self.iterations:
+            extra.append("Scene · " + self.scene)
+            if self.combat:
+                extra.append(self.combat)
+            for key, title in (
+                ("perception", "Perception"),
+                ("decision", "Decision"),
+                ("new_action_reaction", "Capture → new input (excludes renewals)"),
+            ):
+                value = counts.get(key + "_p95_ms")
+                if value is not None:
+                    extra.append(f"{title} p95 {value:.2f} ms")
+            extra.append(
+                f"Early travel releases {self.interruptions} · travel estimates {counts['movement_estimates']} · verified goals {counts['verified_goals']} · damage {counts['damage_events']} · deaths {counts['deaths']}"
+            )
         if rejected or waits:
             for title, reasons in (("Rejected", rejected), ("Waiting", waits)):
                 if reasons:
@@ -275,7 +332,7 @@ class Timing:
             extra.extend(
                 [
                     f"Capture {counts['capture_fps']:.1f} fps · perception {counts['perception_hz']:.1f} Hz",
-                    f"Selected {self.selected} · dispatched {self.dispatched} ({self.renewals} renewals) · rejected {counts['rejected_actions']}",
+                    f"Selected {self.selected} · repeated proposals skipped {self.coalesced} · dispatched {self.dispatched} ({self.renewals} renewals) · rejected {counts['rejected_actions']}",
                     f"Policy checks {counts['decisions_hz']:.1f}/s · dropped {self.dropped} · expired {self.expired}",
                     f"Device events {counts['device_events']} · keys ↓{counts['key_presses']} ↑{counts['key_releases']} · pointer {counts['pointer_updates']} · packets {counts['cooperative_packets']}",
                     f"Tracks {self.tracks[0]} confirmed · {self.tracks[1]} tentative",

@@ -427,9 +427,9 @@ class Autonomy(Local):
         a = self.action("Retreat", incoming=True, tracks=(t,))
         passed = replace(t, point=(32, 50))
         self.assertEqual(outcome(a, self.after(tracks=(passed,)))[0], "dodge")
-        self.assertNotEqual(
-            outcome(a, self.after(tracks=(replace(passed, uid=3),)))[0], "dodge"
-        )
+        # Losing the projectile and seeing an unrelated one proves neither
+        # a dodge nor a failed navigation attempt.
+        self.assertIsNone(outcome(a, self.after(tracks=(replace(passed, uid=3),))))
 
     def test_visit_novelty_priority_and_journal(self):
         self.ctrl.applied(self.action())

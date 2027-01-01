@@ -22,7 +22,16 @@ class TransientView(Stop):
     """Window still exists but there is no usable image yet."""
 
 
+class RetiredInput(Stop):
+    """An observation expired while checking the target or sending a chord."""
+
+
 class Window:
+    def check_lease(self):
+        valid = getattr(self, "input_valid", None)
+        if valid is not None and not valid():
+            raise RetiredInput("Command retired during device validation")
+
     def __init__(self, movement):
         self.read_only = True
         self.move_keys = movement
@@ -176,6 +185,7 @@ class Window:
         for k in keys - self.held:
             if not self.check():
                 raise Stop("Game not active.")
+            self.check_lease()
             self.held.add(k)
             xtest.fake_input(self.d, X.KeyPress, self.codes[k])
             self.d.sync()

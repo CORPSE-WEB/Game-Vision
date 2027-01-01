@@ -109,3 +109,87 @@ class Navigation:
         ) and p.route in ("left", "right"):
             return Route(p.route, "scan", "bounded visual search")
         return None
+
+
+class RouteMemory:
+    """Bounded horizontal escapes. A new view alone cannot refill the budget."""
+
+    def __init__(self):
+        self.turns = []
+        self.rechecks = 0
+        self.escape = None
+        self.travel = 0
+        self.last_turn = -math.inf
+
+    def progress(self, action, event, evidence):
+        if (
+            event == "progress"
+            and evidence in ("terrain", "avatar", "marker", "distance")
+            and action.intent.source
+            in ("Route", "Recovery", "Obstacle", "GRU", "Learned")
+            and action.intent.move.direction in ("right", "left")
+        ):
+            self.travel += 1
+
+    @staticmethod
+    def signature(view):
+        # Ignore UI and the moving center. Normalize contrast for dark scenes.
+        gray = view.ground if view.ground is not None else view.frame.gray[19:54]
+        small = cv2.resize(gray, (32, 12), interpolation=cv2.INTER_AREA)
+        small[:, 13:19] = 0
+        return cv2.normalize(small, None, 0, 255, cv2.NORM_MINMAX)
+
+    def permits(self, view, direction):
+        if not self.turns:
+            return True
+        if (
+            self.travel < 10
+            or view.frame.start - self.last_turn < 6
+            or len(self.turns) >= 4
+        ):
+            return False
+        scene = self.signature(view)
+        for side, old in self.turns:
+            if side != direction:
+                continue
+            if cv2.absdiff(old, scene).mean() < 18:
+                return False
+            # Small shifts of the same cliff or changed lighting are not a new route.
+            if (
+                old.std() > 2
+                and cv2.matchTemplate(
+                    scene, old[1:-1, 2:-2], cv2.TM_CCOEFF_NORMED
+                ).max()
+                >= 0.80
+            ):
+                return False
+        return True
+
+    def displaced(self, view):
+        """A supported escape can invalidate a previous collision, without reward."""
+        from .tracking import scroll
+
+        action = self.escape
+        if not action or view.frame.start - action.sent < 0.18:
+            return False
+        self.escape = None
+        if (
+            self.rechecks >= 2
+            or view.epoch != action.view.epoch
+            or view.frame.start - action.sent > 0.55
+            or action.view.ground is None
+            or view.ground is None
+            or scroll(action.view.ground, view.ground, action.intent.move.direction)
+            != "terrain"
+        ):
+            return False
+        self.rechecks += 1
+        return True
+
+    def turned(self, action):
+        # Count only the input owner's acknowledgment. Never replenish on death,
+        # a menu, an unacknowledged proposal or a change of scene generation.
+        side = "left" if action.intent.move.direction == "right" else "right"
+        self.turns.append((side, self.signature(action.view)))
+        self.travel = 0
+        self.last_turn = action.sent
