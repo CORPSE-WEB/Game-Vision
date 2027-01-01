@@ -86,6 +86,8 @@ class SDLFixture:
         self.sdl = ctypes.CDLL("libSDL2-2.0.so.0")
         if self.sdl.SDL_Init(0x4000):  # SDL_INIT_EVENTS
             raise RuntimeError("SDL2 event support unavailable.")
+        self.owner = threading.get_ident()
+        self.drawing = threading.Lock()
         self.callbacks = {}
         self.held = set()
         root = SimpleNamespace(title=lambda *_: None, resizable=lambda *_: None,
@@ -102,7 +104,8 @@ class SDLFixture:
             if buf[0] in (0x300, 0x301):
                 callback = "<KeyPress>" if buf[0] == 0x300 else "<KeyRelease>"
                 self.callbacks[callback](SimpleNamespace(keysym=chr(buf[5])))
-        self.game.screen.next()
+        with self.drawing:
+            self.game.screen.next()
         return True
 
     def set_keys(self, keys):
@@ -116,8 +119,13 @@ class SDLFixture:
         self.check()
 
     def frame(self):
-        self.check()
-        return cv2.cvtColor(np.asarray(self.game.screen.image), cv2.COLOR_RGB2BGR)
+        # Only the event owner advances the simulation. The asynchronous
+        # camera copies a completed draw and never polls SDL or mutates PIL.
+        if threading.get_ident() == self.owner:
+            self.check()
+        with self.drawing:
+            rgb = np.asarray(self.game.screen.image)
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
     def release(self):
         self.set_keys(set())

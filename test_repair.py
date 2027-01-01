@@ -441,6 +441,19 @@ class Tests(unittest.TestCase):
         pixmap.free.assert_called_once()
         win.win.get_image.assert_not_called()
 
+    def test_capture_worker_does_not_drive_sdl_or_draw(self):
+        from verify_gameplay import SDLFixture
+        with closing(SDLFixture()) as game:
+            expected = game.frame()
+            frames = []
+            with patch.object(game, "check", wraps=game.check) as pump:
+                reader = threading.Thread(target=lambda: frames.append(game.frame()))
+                reader.start()
+                reader.join(timeout=2)
+                self.assertFalse(reader.is_alive())
+                pump.assert_not_called()
+            np.testing.assert_array_equal(frames[0], expected)
+
     def test_beacon_controller_reaches_goal_using_pixels(self):
         # Supply the same two marker labels at every decision. The production
         # controller must locate the objects, choose a direction and move the
