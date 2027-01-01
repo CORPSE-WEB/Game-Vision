@@ -103,6 +103,37 @@ class ReflexTests(unittest.TestCase):
         bgr[:50] = 0
         self.assertTrue(detector.inspect(bgr, t.latest(), "s").unsafe)
 
+    def test_compressed_hearts_stay_separate(self):
+        from gamesight.profiles import hud
+
+        bgr = np.zeros((480, 640, 3), np.uint8)
+        for i in range(5):
+            cv2.circle(bgr, (520 + 10 * i, 11), 4, (0, 0, 230), -1)
+        cv2.line(bgr, (520, 11), (560, 11), (0, 0, 170), 1)
+        self.assertEqual(hud(bgr)[0], 5)
+        bgr[:, 555:] = 0
+        self.assertEqual(hud(bgr)[0], 4)
+
+    def test_no_jump_stalls_and_rejects_an_opposing_route(self):
+        self.ctrl.actions = {
+            k: v for k, v in self.ctrl.actions.items() if not k.endswith("|jump")
+        }
+        wall = replace(self.v, wall="right")
+        self.assertIsNone(self.ctrl.plan(wall))
+        self.assertTrue(self.ctrl.stalled)
+        self.assertFalse(
+            self.ctrl.accept(Decision("reverse", "left", "none", "step"), wall, wall)
+        )
+        self.assertTrue(
+            self.ctrl.accept(Decision("detour", "up", "none", "step"), wall, wall)
+        )
+        self.assertEqual(self.ctrl.plan(wall).move.direction, "up")
+        self.ctrl.stalled = True
+        self.ctrl.blocked_reviews = 2
+        strategy = Strategy(self.r, None, "fixture")
+        strategy.update(self.ctrl, wall)
+        self.assertIsNone(strategy.pending)
+
     def test_wall_drop_and_interaction(self):
         self.assertEqual(
             self.ctrl.plan(replace(self.v, wall="right")).move.button, "jump"

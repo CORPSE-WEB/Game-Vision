@@ -189,7 +189,9 @@ class Controller:
         self.actions = self.layout.actions
         self.goals = r.goal.casefold()
         directions = re.findall(r"\b(?:left|right|up|down)\b", self.goals)
-        self.route = directions[0] if len(directions) == 1 else profile.route
+        self.explicit_route = directions[0] if len(directions) == 1 else ""
+        self.route = self.explicit_route or profile.route
+        self.blocked_reviews = 0
         self.hold_position = bool(
             re.search(r"\b(?:wait|stay still|stand still|hold position)\b", self.goals)
         )
@@ -226,12 +228,21 @@ class Controller:
                 (review.x, review.y) if review.button == "click" else None,
             ):
                 return False
-        if (
-            self.stalled
-            and self.last
-            and review.direction not in ("still", self.last.intent.move.direction)
-            and self.recovery < 2
-        ):
+        if self.stalled:
+            blocked = self.last.intent.move.direction if self.last else self.route
+            if (
+                review.direction in ("still", blocked)
+                or review.direction not in self.layout.moves
+                or (self.explicit_route, review.direction)
+                in (
+                    ("left", "right"),
+                    ("right", "left"),
+                    ("up", "down"),
+                    ("down", "up"),
+                )
+                or self.recovery >= 2
+            ):
+                return False
             self.stalled = False
             self.attempts = 0
             self.h.progress(view.frame.start)
@@ -287,7 +298,7 @@ class Controller:
         h = self.h
         if event == "progress":
             h.progress(view.frame.start)
-            self.recovery = self.attempts = 0
+            self.blocked_reviews = self.recovery = self.attempts = 0
             self.stalled = False
             h.successes += int(a.intent.source == "Recovery")
             h.jumps += int("jump" in a.intent.label)
@@ -301,7 +312,7 @@ class Controller:
         if v.unsafe or self.epoch != v.epoch:
             self.epoch = v.epoch
             self.last = None
-            self.attempts = self.recovery = self.bad_health = 0
+            self.blocked_reviews = self.attempts = self.recovery = self.bad_health = 0
             self.stalled = False
             self.h.progress(now)
             if v.unsafe or (self.anchor and self.anchor.epoch != v.epoch):
@@ -488,6 +499,10 @@ class Controller:
                     75,
                     state,
                 )
+            if jump not in self.actions or self.replay.score(state, jump) < 0:
+                self.stalled = self.replan = True
+                self.r.last_pause = "Path blocked · no reliable jump available"
+                self.r.tell(self.r.last_pause)
             return None
         if (
             review

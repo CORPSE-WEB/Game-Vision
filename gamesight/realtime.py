@@ -147,13 +147,15 @@ class Strategy:
             or now < self.due
             or self.disabled
             or not c.profile.strategy
-            or (c.stalled and c.recovery >= 2)
+            or (c.stalled and (c.recovery >= 2 or c.blocked_reviews >= 2))
             or r.searching is not None
             or (v.active and c.route and not c.stalled and not r.practice)
         ):
             return
         if not inference_slot.acquire(False):
             return
+        if c.stalled:
+            c.blocked_reviews += 1
         self.started = now
         self.previous = None
         if r.background and v.example:

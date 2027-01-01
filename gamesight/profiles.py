@@ -140,6 +140,9 @@ def hud(bgr):
         cv2.inRange(life, (0, 135, 135), (10, 255, 255)),
         cv2.inRange(life, (168, 135, 135), (180, 255, 255)),
     )
+    # Compression and UI scaling can bridge adjacent hearts with a thin red
+    # streak. Remove these bridges before counting aligned components.
+    red = cv2.morphologyEx(red, cv2.MORPH_OPEN, np.ones((3, 2), np.uint8))
     hearts = [
         (p[1], height)
         for (_, _, width, height, area), p in blobs(
