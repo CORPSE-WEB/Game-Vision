@@ -16,7 +16,8 @@ from gamesight.backend.vision import Decision
 from gamesight.controls import Mapping, Target
 from gamesight.frames import Timeline
 from gamesight.observe import Stop
-from gamesight.profiles import Detector, Profile, View, surface
+from gamesight.profiles import Detector, Profile, View
+from gamesight.terraria_profile import surface
 from gamesight.realtime import Pipeline, Strategy
 from gamesight.reflex import Applied, Controller, Intent, Replay, outcome
 from verify_latency import COLORS, World, exercise
@@ -104,7 +105,7 @@ class ReflexTests(unittest.TestCase):
         self.assertTrue(detector.inspect(bgr, t.latest(), "s").unsafe)
 
     def test_compressed_hearts_stay_separate(self):
-        from gamesight.profiles import hud
+        from gamesight.terraria_profile import hud
 
         bgr = np.zeros((480, 640, 3), np.uint8)
         for i in range(5):

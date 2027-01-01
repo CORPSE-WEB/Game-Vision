@@ -3,7 +3,6 @@
 from dataclasses import dataclass, field
 import json
 import math
-from .entities import Tracks
 import re
 
 import cv2
@@ -11,6 +10,30 @@ import numpy as np
 
 from .backend.vision import REWARDS
 from .observe import Stop
+from .entities import Tracks
+from .visual_rules import Sensor, blobs, vector
+from . import terraria_profile
+
+# Only shipped calibrations may execute Python. Custom profiles are data.
+BUILTINS = {m.NAME: m for m in (terraria_profile,)}
+TAGS = (
+    "player",
+    "enemy",
+    "resource",
+    "obstacle",
+    "interact",
+    "death",
+    "projectile",
+    "hud",
+    "menu",
+    "objective",
+    "explore",
+    "collect",
+    "kill",
+    "health",
+    "field",
+    "path",
+)
 
 
 @dataclass(frozen=True)
@@ -25,14 +48,22 @@ class Profile:
     combos: tuple = ()
     navigation: str = "horizontal"
     templates: tuple = ()
+    sensors: tuple = ()
+    anchor: tuple = ()
+    controls: tuple = ()
+    experiments: tuple = ()
+    tolerance: int = 8
+    reach: int = 7
+    threat_range: int = 20
+    pickup: str = "contact"
+    track_travel: bool = False
+
+    @property
+    def calibrated(self):
+        return bool(self.colors or self.sensors or self.kind in BUILTINS)
 
     @classmethod
     def load(cls, target):
-        terraria = not target.browser and target.application.lower() in (
-            "terraria.bin.x86_64",
-            "terraria.exe",
-            "terraria",
-        )
         path = target.settings.with_suffix(".realtime.json")
         try:
             if path.is_file() and path.stat().st_size > 32768:
@@ -40,6 +71,18 @@ class Profile:
             config = json.loads(path.read_text()) if path.is_file() else {}
         except (ValueError, OSError) as exc:
             raise Stop("Cannot read realtime profile") from exc
+        return cls.parse(target, config)
+
+    @classmethod
+    def parse(cls, target, config):
+        builtin = next(
+            (
+                m
+                for m in BUILTINS.values()
+                if not target.browser and target.application.lower() in m.APPLICATIONS
+            ),
+            None,
+        )
         if not isinstance(config, dict) or set(config) - {
             "kind",
             "route",
@@ -51,16 +94,28 @@ class Profile:
             "combos",
             "navigation",
             "templates",
+            "controls",
+            "sensors",
+            "anchor",
+            "experiments",
+            "tolerance",
+            "reach",
+            "threat_range",
+            "pickup",
+            "track_travel",
         }:
             raise Stop("Invalid realtime profile fields")
-        kind = config.get("kind", "terraria" if terraria else "generic")
-        route = config.get("route", "right" if kind == "terraria" else "")
+        kind = config.get("kind", builtin.NAME if builtin else "generic")
+        if not isinstance(kind, str) or kind not in ("generic", "platform", *BUILTINS):
+            raise Stop("Unknown calibration")
+        if kind in BUILTINS:
+            config = BUILTINS[kind].DEFAULTS | config
+        route = config.get("route", "")
         colors = config.get("colors", {})
         group = config.get("transfer", "")
         strategy = config.get("strategy", True)
         if (
-            kind not in ("generic", "terraria", "platform")
-            or route not in ("", "left", "right", "up", "down")
+            route not in ("", "left", "right", "up", "down")
             or not isinstance(colors, dict)
             or not isinstance(group, str)
             or not re.fullmatch(r"[a-z0-9_-]{0,32}", group)
@@ -72,31 +127,89 @@ class Profile:
         ):
             raise Stop("Invalid realtime profile")
         for tag, bgr in colors.items():
-            if (
-                tag
-                not in (
-                    "player",
-                    "enemy",
-                    "resource",
-                    "obstacle",
-                    "interact",
-                    "death",
-                    "projectile",
-                    "hud",
-                    "menu",
-                    "objective",
-                    "explore",
-                    "collect",
-                    "kill",
-                    "health",
-                )
-                or not isinstance(bgr, list)
-                or len(bgr) != 3
-                or not all(type(v) is int and 0 <= v <= 255 for v in bgr)
-            ):
+            if tag not in TAGS or not vector(bgr, 3, 255):
                 raise Stop("Expected three BGR values per gameplay marker")
-        if kind == "platform" and ("player" not in colors or len(colors) < 2):
+        sensors = config.get("sensors", {})
+        if (
+            not isinstance(sensors, dict)
+            or set(sensors) - set(TAGS)
+            or set(sensors) & set(colors)
+        ):
+            raise Stop("Invalid or duplicate visual sensors")
+        tags = set(colors) | set(sensors)
+        sensors = tuple(Sensor.parse(k, v) for k, v in sorted(sensors.items()))
+        anchor = config.get("anchor", [])
+        if anchor != [] and (
+            not vector(anchor, 2, 100)
+            or "player" in tags
+            or not {"hud", "field"} <= tags
+        ):
+            raise Stop("Fixed camera requires independent HUD and field cues")
+        if kind == "platform" and ("player" not in tags or len(tags) < 2):
             raise Stop("Calibrate player and world markers for platform profiles")
+        if kind in BUILTINS and (sensors or anchor):
+            raise Stop("Use a generic profile for custom camera calibration")
+        pickup = config.get("pickup", "contact")
+        if (
+            pickup not in ("contact", "interact")
+            or pickup == "interact"
+            and (
+                "resource" not in tags
+                or target.browser
+                or target.application.lower() in ("cs2", "cs2.exe")
+            )
+        ):
+            raise Stop("Invalid pickup mode")
+        track = config.get("track_travel", False)
+        if (
+            type(track) is not bool
+            or track
+            and (
+                "player" not in tags
+                or target.browser
+                or target.application.lower() in ("cs2", "cs2.exe")
+            )
+        ):
+            raise Stop("Visual travel needs a tracked player")
+        thresholds = tuple(
+            config.get(k, d)
+            for k, d in (("tolerance", 8), ("reach", 7), ("threat_range", 20))
+        )
+        if any(type(v) is not int or not 1 <= v <= 40 for v in thresholds):
+            raise Stop("Invalid distance threshold")
+        controls = config.get("controls", {})
+        experiments = config.get("experiments", [])
+        if (
+            not isinstance(controls, dict)
+            or set(controls)
+            - {
+                "left",
+                "right",
+                "up",
+                "down",
+                "jump",
+                "attack",
+                "interact",
+                "dash",
+                "sprint",
+                "crouch",
+            }
+            or not all(isinstance(k, str) and k for k in controls.values())
+            or len(set(controls.values())) != len(controls)
+            or not isinstance(experiments, list)
+            or len(experiments) > 4
+            or any(d not in ("left", "right", "up", "down") for d in experiments)
+            or len(set(experiments)) != len(experiments)
+            or (target.browser or target.application.lower() in ("cs2", "cs2.exe"))
+            and (
+                controls
+                or experiments
+                or sensors
+                or group
+                or config.get("navigation", "horizontal") != "horizontal"
+            )
+        ):
+            raise Stop("Invalid or restricted controls or exploration")
         rewards = dict(REWARDS)
         overrides = config.get("rewards", {})
         if not isinstance(overrides, dict):
@@ -113,7 +226,7 @@ class Profile:
         if (
             not isinstance(templates, list)
             or len(templates) > 6
-            or (templates and kind == "generic")
+            or (templates and kind == "generic" and not tags)
             or any(
                 not isinstance(pair, list)
                 or len(pair) != 2
@@ -126,7 +239,13 @@ class Profile:
         combos = config.get("combos", [])
         navigation = config.get("navigation", "horizontal")
         if (
-            navigation not in ("horizontal", "four_way")
+            navigation not in ("horizontal", "four_way", "egocentric", "steer")
+            or navigation == "steer"
+            and ("path" not in tags or not anchor)
+            or navigation == "egocentric"
+            and ("resource" not in tags or not anchor)
+            or navigation in ("steer", "egocentric")
+            and (target.browser or target.application.lower() in ("cs2", "cs2.exe"))
             or not isinstance(bindings, dict)
             or len(bindings) > 8
             or any(
@@ -162,6 +281,13 @@ class Profile:
             tuple(map(tuple, combos)),
             navigation,
             tuple(map(tuple, templates)),
+            sensors,
+            tuple(anchor),
+            tuple(sorted(controls.items())),
+            tuple(experiments),
+            *thresholds,
+            pickup,
+            track,
         )
 
 
@@ -190,13 +316,11 @@ class View:
     confidence: float = 0.0
     lost_health: bool = False
     proposal_deadline: float = 0.0
-
-
-def blobs(mask, min_area, max_area):
-    _, _, stats, centers = cv2.connectedComponentsWithStats(mask)
-    for i in np.flatnonzero((stats[:, 4] >= min_area) & (stats[:, 4] <= max_area)):
-        if i:
-            yield stats[i], centers[i]
+    path: tuple | None = None
+    size: int = 0
+    track_travel: bool = False
+    reach: int = 10
+    navigation: str = "horizontal"
 
 
 def locate(bgr, color, *, fragmented=False):
@@ -214,133 +338,6 @@ def locate(bgr, color, *, fragmented=False):
     if len(hits) != 1:
         return None
     return tuple(round(float(p) * 100 / s, 1) for p, s in zip(hits[0][1], (w, h)))
-
-
-def row_size(points):
-    return max(
-        (sum(abs(y - v) < max(2, size * 0.4) for v, _ in points) for y, size in points),
-        default=0,
-    )
-
-
-def hud(bgr):
-    """Look for the classic heart row and hotbar. Expanded inventory vetoes play."""
-    h, w = bgr.shape[:2]
-    hsv = cv2.cvtColor(bgr[: max(1, h * 2 // 5)], cv2.COLOR_BGR2HSV)
-    life = hsv[: h // 12, w * 3 // 5 : int(w * 0.95)]
-    red = cv2.bitwise_or(
-        cv2.inRange(life, (0, 135, 135), (10, 255, 255)),
-        cv2.inRange(life, (168, 135, 135), (180, 255, 255)),
-    )
-    # Compression and UI scaling can bridge adjacent hearts with a thin red
-    # streak. Remove these bridges before counting aligned components.
-    red = cv2.morphologyEx(red, cv2.MORPH_OPEN, np.ones((3, 2), np.uint8))
-    hearts = [
-        (p[1], height)
-        for (_, _, width, height, area), p in blobs(
-            red, max(5, w * w // 65000), w * w * 0.003
-        )
-        if p[1] < h * 0.055
-        and 0.55 < width / height < 2
-        and width <= 0.055 * w
-        and area > 0.4 * width * height
-    ]
-    slots = cv2.inRange(hsv[:, : w * 3 // 5], (98, 55, 55), (133, 255, 240))
-    items = [
-        (p[1], height)
-        for (_, _, width, height, _), p in blobs(slots, 15, w * w * 0.008)
-        if 0.62 < width / height < 1.6 and w * 0.012 < width < w * 0.081
-    ]
-    top = row_size([(y, size) for y, size in items if y < h * 0.12])
-    lower = [(y, size) for y, size in items if y >= h * 0.12]
-    inventory = len(lower) >= 10 and row_size(lower) >= 5
-    menu = cv2.inRange(
-        cv2.cvtColor(
-            bgr[h * 3 // 8 : h * 5 // 8, w // 3 : 2 * w // 3], cv2.COLOR_BGR2HSV
-        ),
-        (114, 95, 60),
-        (138, 225, 165),
-    )
-    inventory |= cv2.countNonZero(menu) > 0.65 * menu.size
-    # A sky behind translucent slots often joins them into one connected region.
-    # Require the gold selection and adjacent blue strip in that case.
-    gold = cv2.inRange(hsv[: h // 8, : w * 3 // 5], (18, 150, 170), (36, 255, 255))
-    selected = any(
-        0.68 < width / height < 1.48
-        and w * 0.014 < width < w * 0.08
-        and area > 0.38 * width * height
-        for (_, _, width, height, area), _ in blobs(gold, 24, w * w * 0.007)
-    )
-    blue = cv2.inRange(hsv[: h // 8, : w * 3 // 5], (107, 75, 70), (131, 215, 202))
-    strip = np.count_nonzero(blue, axis=1).max() > w * 0.12
-    count = int(row_size(hearts))
-    return (
-        (count if 1 <= count <= 20 else None),
-        bool(selected and (top >= 4 or strip)),
-        bool(inventory),
-    )
-
-
-def near_terrain(gray):
-    # Ground-connected vertical faces on either side of a centered avatar.
-    edges = cv2.Canny(gray, 35, 100)
-    for name, x in (("right", 59), ("left", 46)):
-        if (edges[31:39, x : x + 7] > 0).sum(axis=0).max() >= 6 and gray[
-            39:50, x : x + 7
-        ].std() > 7:
-            return name
-    return ""
-
-
-def surface(bgr):
-    """Follow a grass/dirt boundary near the feet, abstaining in other biomes."""
-    h, w = bgr.shape[:2]
-    patch = bgr[h * 2 // 5 : h * 3 // 4, w * 3 // 8 : w * 5 // 8]
-    b, g, r = cv2.split(patch)
-    grass = (g > 70) & (cv2.subtract(g, r) > 32) & (cv2.subtract(g, b) > 15)
-    soil = (r > b) & (r >= g) & (b < 95)
-    margin = max(3, h // 50)
-    boundary = grass[:-margin] & soil[margin:]
-    mid = boundary.shape[1] // 2
-    low, high = int(0.105 * h), int(0.17 * h)
-    if boundary[low:high, mid - w // 32 : mid + w // 32].sum() < w // 100:
-        return "", ""
-    for d, field in (
-        ("right", boundary[:, mid:]),
-        ("left", boundary[:, :mid][:, ::-1]),
-    ):
-        ahead = field[:, w // 36 : w // 10]
-        if ahead[: int(0.09 * h)].any(axis=0).mean() > 0.45:
-            return d, ""
-        # A large unsupported drop beyond a visible lip. Stop before committing.
-        if (
-            ahead[: int(0.24 * h)].any(axis=0).mean() < 0.15
-            and ahead[int(0.24 * h) :].any(axis=0).mean() > 0.2
-        ):
-            return "", d
-    return "", ""
-
-
-def slime(bgr):
-    # A green, compact sprite above a short red enemy health bar.
-    h, w = bgr.shape[:2]
-    y0, x0 = h // 4, w // 4
-    roi = bgr[y0 : h * 3 // 4, x0 : w * 3 // 4]
-    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    green = cv2.inRange(hsv, (65, 100, 145), (84, 245, 255))
-    for (_, y, bw, bh, area), (cx, cy) in blobs(green, 20, 0.003 * w * h):
-        if not (
-            0.65 < bw / bh < 2 and area > bw * bh * 0.53 and 0.009 * w < bw < 0.06 * w
-        ):
-            continue
-        below = hsv[
-            y + bh : y + bh + int(0.05 * h), max(0, int(cx - bw)) : int(cx + bw)
-        ]
-        if below.size:
-            red = cv2.inRange(below, (0, 125, 40), (10, 255, 230))
-            if np.count_nonzero(red, axis=1).max() > bw * 0.55:
-                return (100 * (x0 + cx) / w, 100 * (y0 + cy) / h)
-    return None
 
 
 class Detector:
@@ -396,6 +393,14 @@ class Detector:
             key: locate(bgr, color, fragmented=key == "resource")
             for key, color in rules.colors.items()
         }
+        origin = rules.anchor or points.get("player") or (50, 50)
+        size = 0
+        for sensor in rules.sensors:
+            reading = sensor.read(bgr, origin)
+            if reading:
+                points[sensor.tag], area = reading
+                if sensor.tag == "resource":
+                    size = area
         observations = [
             (tag, p, 1.0, cap.start, "color") for tag, p in points.items() if p
         ]
@@ -447,17 +452,17 @@ class Detector:
                         "detector",
                     )
                 )
-        if rules.kind == "terraria" and not points.get("enemy"):
-            candidate = slime(bgr)
-            if candidate:
-                observations.append(("enemy", candidate, 0.90, cap.start, "sprite"))
+        plugin = BUILTINS.get(rules.kind)
+        calibration = plugin.inspect(bgr, cap, self.previous) if plugin else None
+        if calibration and calibration.enemy and not points.get("enemy"):
+            observations.append(("enemy", calibration.enemy, 0.90, cap.start, "sprite"))
         if self.templates:
             for tag, x, y, u, v, score in self.templates(bgr):
                 observations.append(
                     (tag, (50 * (x + u), 50 * (y + v)), score, cap.start, "template")
                 )
         tracks = self.tracker.update(cap.start, observations)
-        center = points.get("player") or (50, 50)
+        center = rules.anchor or points.get("player") or (50, 50)
         has_world_marker = any(
             points.get(k)
             for k in ("obstacle", "resource", "enemy", "interact", "projectile")
@@ -467,55 +472,28 @@ class Detector:
         for t in sorted(tracks, key=lambda tr: -math.dist(tr.point, center)):
             if t.confirmed:
                 points[t.tag] = t.point
-        player = points.get("player")
+        player = rules.anchor or points.get("player")
         life = None
         world = False
         wall = drop = ""
         motion = False
-        if rules.kind == "terraria":
-            life, bar, inventory = hud(bgr)
-            unsafe |= inventory
-            if bar and life is None:
-                h, w = bgr.shape[:2]
-                center = cv2.cvtColor(
-                    bgr[int(0.42 * h) : h // 2, w // 3 : 2 * w // 3], cv2.COLOR_BGR2HSV
-                )
-                # The death text spans the centre of the screen. Its hue
-                # straddles the HSV wrap, especially with compressed frames.
-                pink = cv2.bitwise_or(
-                    cv2.inRange(center, (156, 25, 165), (179, 188, 255)),
-                    cv2.inRange(center, (0, 25, 165), (9, 188, 255)),
-                )
-                death |= bool(
-                    cv2.countNonZero(pink) > pink.size * 0.022
-                    and (pink > 0).any(axis=0).mean() > 0.32
-                )
-            world = bool(
-                life
-                and bar
-                and gray[25:39, 52:60].std() > 2
-                and gray[22:55].std() > 3
-                and np.ptp(gray[22:55]) >= 14
-            )
-            if self.candidate == life:
-                self.life = life
-            self.candidate = life
+        if calibration:
+            world = calibration.active
+            unsafe |= calibration.menu
+            death |= calibration.death
+            player = calibration.player
+            wall, drop, motion = calibration.wall, calibration.drop, calibration.danger
+            if self.candidate == calibration.health:
+                self.life = calibration.health
+            self.candidate = calibration.health
             life = self.life
-            player = (50, 50)
-            wall, drop = surface(bgr)
-            wall = wall or near_terrain(gray)
-            if self.previous is not None:
-                diff = cv2.absdiff(gray, self.previous.gray)
-                near = np.count_nonzero(diff[23:40, 38:51] > 30) + np.count_nonzero(
-                    diff[23:40, 61:74] > 30
-                )
-                motion = 9 <= near < 100 and cap.changed < 0.035
-        elif rules.kind in ("platform", "generic"):
+        else:
+            tags = rules.colors.keys() | {s.tag for s in rules.sensors}
             world = bool(
                 player
                 and (
                     points.get("hud")
-                    if "hud" in rules.colors
+                    if "hud" in tags
                     else has_world_marker
                     or any(
                         points.get(k)
@@ -532,10 +510,12 @@ class Detector:
             if points.get("health"):
                 life = round(points["health"][0])
             if rules.kind == "generic":
-                if "hud" in rules.colors and "player" not in rules.colors:
+                if "hud" in tags and "player" not in tags and not rules.anchor:
                     world = bool(points.get("hud") and points.get("health"))
-                if not rules.colors and familiar:
+                if not rules.calibrated and familiar:
                     world = True
+            if "field" in tags and not points.get("field"):
+                world = False
         unsafe |= death or not world
         if unsafe:
             self.reset()
@@ -548,7 +528,12 @@ class Detector:
             and abs(player[1] - obstacle[1]) < 12
             and abs(player[0] - obstacle[0]) < 13
         ):
-            wall = "left" if obstacle[0] < player[0] else "right"
+            if rules.navigation == "four_way" and abs(obstacle[1] - player[1]) > abs(
+                obstacle[0] - player[0]
+            ):
+                wall = "up" if obstacle[1] < player[1] else "down"
+            else:
+                wall = "left" if obstacle[0] < player[0] else "right"
         confirmed_wall = wall if wall == self.wall or obstacle else ""
         self.wall = wall
         self.motion = self.motion + 1 if motion else 0
@@ -597,4 +582,9 @@ class Detector:
             signals,
             confidence,
             lost,
+            path=points.get("path"),
+            size=size,
+            track_travel=rules.track_travel,
+            navigation=rules.navigation,
+            reach=rules.reach if rules.pickup == "interact" else 10,
         )

@@ -9,6 +9,12 @@ from gamesight import performance
 from gamesight.frames import Timeline
 
 root = tk.Tk()
+callback_errors = []
+def failed(*args):
+    import traceback
+    traceback.print_exception(*args)
+    callback_errors.append(args[1])
+root.report_callback_exception = failed
 app = Dashboard(root,None)
 from gamesight.frontend.lab import open_lab
 open_lab(app)
@@ -133,13 +139,23 @@ with subprocess.Popen([sys.executable,"-B","-m","gamesight.demo"]) as process:
             dataset.add(np.zeros((80,100,3),np.uint8),"left|none",1)
             dataset.close()
             invoke(panel,"Dataset")
+            until=time.monotonic()+3
+            while any(k.startswith("lab-") for k in app.jobs.running) and time.monotonic()<until:
+                time.sleep(.02)
+                root.update()
             task=Mock(stdout=io.StringIO("local test\\n"))
             task.wait.return_value=0
             task.poll.return_value=0
-            with patch("gamesight.frontend.lab.subprocess.Popen",return_value=task) as start,patch("gamesight.frontend.lab.filedialog.askopenfilename",return_value="trial.avi"):
+            task.returncode=0
+            with patch("gamesight.jobs.subprocess.Popen",return_value=task) as start,patch("gamesight.frontend.lab.filedialog.askopenfilename",return_value="trial.avi"):
                 for caption in ("Train GRU + inverse","Estimate video actions","Index video","Roll back GRU","Search commentary"):
+                    task.stdout=io.StringIO("local test\n")
                     invoke(panel,caption)
-                assert start.call_count==5
+                    until=time.monotonic()+3
+                    while "lab" in app.jobs.running and time.monotonic()<until:
+                        time.sleep(.02)
+                        root.update()
+                assert start.call_count==5, (start.call_count,[(j.key,j.state,j.message[:80]) for j in app.jobs.recent],list(app.jobs.running))
                 invoke(panel,"Stop task")
             panel.destroy()
             print("Picker revalidation, binding editor, dataset and lab command routing verified")
@@ -263,3 +279,5 @@ os._exit(42)
 root.destroy()
 
 faulthandler.cancel_dump_traceback_later()
+
+assert not callback_errors, callback_errors

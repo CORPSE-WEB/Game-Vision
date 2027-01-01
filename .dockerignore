@@ -18,3 +18,8 @@
 !verify_endurance.py
 !verify_temporal.py
 !verify_offline.py
+!verify_genres.py
+!examples/
+!examples/*.realtime.json
+!verify_desktop.py
+!verify_install.py

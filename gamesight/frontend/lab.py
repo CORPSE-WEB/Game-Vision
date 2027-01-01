@@ -2,9 +2,6 @@
 
 import os
 import queue
-import subprocess
-import time
-import threading
 import tkinter as tk
 from tkinter import filedialog
 from tkinter.scrolledtext import ScrolledText
@@ -40,77 +37,78 @@ def open_lab(app):
         output.insert("end", str(text).rstrip() + "\n")
         output.see("end")
 
-    messages = queue.Queue()
-    state = {"proc": None}
+    from ..jobs import child
+
+    messages = queue.Queue(maxsize=100)
+
+    def put(text):
+        try:
+            messages.put_nowait(str(text)[:500])
+        except queue.Full:
+            pass
+
+    def finish(job, result):
+        put(job.state + " · " + (job.message or job.name))
+        app.tell("Lab · " + job.name + " · " + job.state)
 
     def launch(args, cwd=ROOT):
-        if state["proc"] and state["proc"].poll() is None:
-            log("Stop the current lab task first.")
-            return
-        try:
-            proc = state["proc"] = subprocess.Popen(
-                args,
-                cwd=cwd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                errors="replace",
-            )
-        except OSError as exc:
-            log(exc)
-            return
+        args = tuple(args)
+        mode = next(
+            (
+                str(arg)
+                for arg in args
+                if str(arg) in ("restore", "train", "video", "search", "cs2")
+            ),
+            "adapter",
+        )
 
-        def read():
-            for line in proc.stdout:
-                messages.put(line[:300])
-            messages.put(f"Lab task exited · {proc.wait()}")
+        def work(job):
+            child(job, args, cwd, put)
 
-        threading.Thread(target=read, daemon=True).start()
-
-    cancelled = threading.Event()
+        if not app.submit(
+            "lab",
+            "Lab · " + mode,
+            {"process", "train", "model"},
+            work,
+            finish,
+            "Local process",
+            mode in ("train", "video"),
+        ):
+            log("Finish the conflicting task first. See Tasks.")
 
     def compare():
-        if app.worker or state.get("testing"):
-            return log("Finish the active session before benchmarking.")
-        frame = app.timeline.latest() if app.timeline.count else None
-        if frame is None:
-            return log("Run Preview, then stop on a gameplay frame first.")
+        frame = app.timeline.latest()
+        if not frame:
+            return log("Capture a frame first.")
         layout = app.mapping
         goal = app.game_name.get() + " · " + app.objective.get()
-        state["testing"] = True
-        cancelled.clear()
 
-        def run():
-            try:
-                benchmark(frame, layout, goal, messages.put, cancelled)
-            except Exception as exc:
-                messages.put(str(exc)[:180])
-            finally:
-                state["testing"] = False
+        def work(job):
+            benchmark(frame, layout, goal, put, job.stop)
 
-        threading.Thread(target=run, daemon=True).start()
+        app.submit("lab", "Model benchmark", {"model", "train"}, work, finish)
 
     def stop():
-        cancelled.set()
-        p = state["proc"]
-        if p and p.poll() is None:
-            p.terminate()
-
-            def reap():
-                try:
-                    p.wait(3)
-                except subprocess.TimeoutExpired:
-                    p.kill()
-
-            threading.Thread(target=reap, daemon=True).start()
+        job = app.jobs.running.get("lab")
+        if job:
+            job.cancel()
 
     def selected(action):
         if not app.selected:
             log("Select a game window on Play first.")
             return
         try:
-            action(app.selected)
+            if action in (stats, history):
+                t, mapping = app.selected, app.mapping
+                app.submit(
+                    "lab-" + action.__name__,
+                    "Inspect " + action.__name__,
+                    set(),
+                    lambda j: action(t, mapping),
+                    finish,
+                )
+            else:
+                action(app.selected)
         except Exception as exc:
             log(f"{type(exc).__name__} · {exc}")
 
@@ -132,13 +130,13 @@ def open_lab(app):
             args.append(file)
         launch(args)
 
-    def stats(t):
+    def stats(t, mapping):
         import sqlite3
         from contextlib import closing
 
-        base = app.mapping.memory(t).path
+        base = mapping.memory(t).path
         path = base.with_suffix(".series.db")
-        log(
+        put(
             f"Profile {base.stem} · detector {base.with_suffix('.yolox.onnx').is_file()} · GRU {base.with_suffix('.series.gru.npz').is_file()} · inverse {base.with_suffix('.series.inverse.npz').is_file()}"
         )
         if path.exists():
@@ -146,7 +144,7 @@ def open_lab(app):
                 for source, count, sessions in db.execute(
                     "SELECT source,count(*),count(distinct session) FROM samples GROUP BY source"
                 ):
-                    log(f"{source} · {count} frames in {sessions} sessions")
+                    put(f"{source} · {count} frames in {sessions} sessions")
 
     def train(t):
         if app.worker:
@@ -159,7 +157,7 @@ def open_lab(app):
         launch(command("learn", "train", memory.path))
 
     def restore(t):
-        if app.worker or (state["proc"] and state["proc"].poll() is None):
+        if app.worker or "lab" in app.jobs.running:
             return log("Finish active tasks first.")
         path = storage.DATA / "policies" / app.mapping.memory(t).path.name
         old = path.with_suffix(".previous")
@@ -168,13 +166,13 @@ def open_lab(app):
         os.replace(old, path)
         log("Previous policy restored for next run.")
 
-    def history(t):
-        memory = app.mapping.memory(t)
-        log(
+    def history(t, mapping):
+        memory = mapping.memory(t)
+        put(
             f"Current profile · {memory.count} examples · trained suggestions {'enabled' if memory.policy else 'unavailable'}"
         )
         for row in coach.history(t.slug)[:10]:
-            log(
+            put(
                 f"Session {row[0]} · {row[3]} · {row[4]} attempts · {row[5]} progress · {row[6]} setbacks · {row[8]}"
             )
 
@@ -277,11 +275,10 @@ def open_lab(app):
         )
         top.after(400, refresh)
 
-    top.bind("<Destroy>", lambda e: stop() if e.widget is top else None)
     refresh()
     log(adapter(app.game_name.get()))
     log(
-        "Local workers use your selected game profile. Closing this panel stops its running task."
+        "Local workers use your selected game profile. Jobs continue when this panel closes. Use Tasks to manage them."
     )
     log(
         "BeamNG uses localhost:8080 and OutGauge UDP 4444. CS2 listens on localhost:4213. Both are observation only."

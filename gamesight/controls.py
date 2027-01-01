@@ -140,7 +140,16 @@ class Mapping:
 
     def configured(self, target):
         from .profiles import Profile
-        rules=Profile.load(target)
+        return self.with_rules(Profile.load(target))
+
+    def with_rules(self,rules):
+        if rules.controls:
+            # A complete whitelist. Unspecified actions, including defaults from the
+            # UI preset, are unavailable in both Teach and Play.
+            keys = dict(rules.controls)
+            actions = tuple((k,v) for k,v in rules.controls if k not in SLOTS)
+            return Mapping(tuple(keys.get(d,"") for d in SLOTS)+("",)*4,
+                           ("",)*4, self.profile, actions+rules.bindings, rules.combos)
         if not rules.bindings and not rules.combos:
             return self
         return replace(self,bindings=rules.bindings,combos=rules.combos)

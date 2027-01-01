@@ -6,6 +6,7 @@ import random
 import math
 from . import storage
 from .controls import identity
+from .skills import Skills
 
 
 class Replay:
@@ -14,10 +15,38 @@ class Replay:
     def __init__(self, memory, game, goal, profile):
         self.profile = profile
         self.game = game
+        # Keep legacy paths intact. New camera calibrations never reuse outcomes
+        # from a different sensor layout, experiment set or control vocabulary.
+        context = ()
+        if (
+            profile.sensors
+            or profile.controls
+            or profile.experiments
+            or profile.navigation in ("steer", "egocentric")
+            or profile.track_travel
+            or profile.anchor
+            or profile.pickup != "contact"
+            or (profile.tolerance, profile.reach, profile.threat_range) != (8, 7, 20)
+        ):
+            context = (
+                profile.navigation,
+                profile.anchor,
+                [vars(s) for s in profile.sensors],
+                profile.experiments,
+                profile.tolerance,
+                profile.reach,
+                profile.threat_range,
+                profile.pickup,
+                profile.track_travel,
+            )
         self.path = memory.path.with_suffix(
             "."
             + identity(
-                goal.casefold().strip(), profile.kind, profile.colors, profile.rewards
+                goal.casefold().strip(),
+                profile.kind,
+                profile.colors,
+                profile.rewards,
+                *context,
             )
             + ".replay.json"
         )
@@ -49,6 +78,7 @@ class Replay:
                 for k, v in self.read(self.shared, dict).items()
                 if isinstance(v, list) and all(a in ("left", "right") for a in v)
             }
+        self.skills = Skills(self)
         self.replay()
 
     @staticmethod
@@ -126,6 +156,7 @@ class Replay:
         if self.seen:
             storage.atomic(self.areas, sorted(self.seen))
         if self.profile.transfer:
+            self.skills.save()
             good = []
             for d in ("left", "right"):
                 key = ("wall", d + "|jump")

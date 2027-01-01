@@ -197,6 +197,9 @@ class Pipeline:
 
             period = 1 / max(15, min(60, r.capture_fps))
             while not self.done.is_set() and not r.stop.is_set():
+                if r.paused.is_set():
+                    self.done.wait(.025)
+                    continue
                 start = time.monotonic()
                 try:
                     if native:
@@ -245,10 +248,11 @@ class Pipeline:
                 r.timing.expired += 1
                 continue
             h, w = image.shape[:2]
-            if w > 640:
+            width=getattr(r,"capture_width",640)
+            if w > width:
                 image = cv2.resize(
                     image,
-                    (640, max(1, round(640 * h / w))),
+                    (width, max(1, round(width * h / w))),
                     interpolation=cv2.INTER_AREA,
                 )
             r.timeline.image(image, r.timeline.detail, started=start)
@@ -292,7 +296,7 @@ class Pipeline:
             # response for missing calibration or an unfamiliar scene.
             familiar = (
                 self.profile.kind == "generic"
-                and not self.profile.colors
+                and not self.profile.calibrated
                 and not (r.first_person or r.target.browser)
                 and self.memory.recognizes(image)
             )
@@ -515,6 +519,7 @@ class Pipeline:
             return (
                 not self.done.is_set()
                 and not r.stop.is_set()
+                and not r.paused.is_set()
                 and gen == self.invalid
                 and time.monotonic() - start <= MAX_FRAME
                 and time.monotonic() <= intent.deadline

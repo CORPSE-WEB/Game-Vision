@@ -1,0 +1,8 @@
+# Optional offline validation in a separate Python 3.11 venv
+-r requirements.txt
+gymnasium==1.1.1
+Box2D==2.3.10
+pygame==2.6.1
+miniworld==2.1.0
+pyglet==1.5.31
+crafter==1.8.3

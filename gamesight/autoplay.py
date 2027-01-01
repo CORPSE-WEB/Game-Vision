@@ -212,11 +212,24 @@ class Run:
         self.anchor = None
         self.timing = timeline.timing = Timing()
         self.track = None
+        self.paused = threading.Event()
+        self.capture_width = 640
         self.capture_fps = 60
         self.capture_cost = .006
         self.next_preview = 0.0
 
     def guard(self):
+        if self.paused.is_set():
+            self.win.release()
+            self.held_until = 0
+            pipeline = getattr(self,"pipeline",None)
+            if pipeline:
+                pipeline.invalid += 1
+            while self.paused.is_set() and time.monotonic()<self.end:
+                if self.stop.wait(.025):
+                    break
+            if pipeline:
+                pipeline.invalid += 1
         if self.stop.is_set():
             if self.win.held or getattr(self.win,"pressed",False) is True:
                 self.win.release()
@@ -645,7 +658,7 @@ class Run:
                                 familiar = (
                                     not (self.target.browser or self.first_person)
                                     and detector.profile.kind == "generic"
-                                    and not detector.profile.colors
+                                    and not detector.profile.calibrated
                                     and self.manual_memory.recognizes(frame)
                                 )
                                 view=detector.inspect(frame,self.timeline.latest(),"manual",familiar=familiar)

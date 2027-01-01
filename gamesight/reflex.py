@@ -8,6 +8,7 @@ import re
 import cv2
 
 from . import tracking
+from .navigation import Navigation, approach, away, pickup_ready
 from .backend.vision import Decision, HOLD
 
 
@@ -73,7 +74,7 @@ def outcome(action, view):
             "collect" in cues
             and old.resource
             and old.player
-            and math.dist(old.resource, old.player) <= 10
+            and math.dist(old.resource, old.player) <= old.reach
             and not view.resource
             and (move.direction != "still" or "interact" in move.button.split("+"))
         ):
@@ -100,6 +101,28 @@ def outcome(action, view):
                         ):
                             return "dodge", "tracked projectile cleared player"
     if move.direction == "still":
+        return None
+    if old.navigation in ("egocentric", "steer"):
+        # Turning the camera can resemble scrolling terrain. Only a growing
+        # centered target while advancing is evidence of approach.
+        if (
+            old.navigation == "egocentric"
+            and move.direction == "up"
+            and age >= 0.04
+            and old.active
+            and view.active
+            and old.size >= 8
+            and view.size >= old.size * 1.1
+            and old.resource
+            and view.resource
+            and abs(view.resource[0] - old.resource[0]) < 8
+            and any(
+                a.uid == b.uid and a.confirmed and b.confirmed and a.tag == "resource"
+                for a in old.tracks
+                for b in view.tracks
+            )
+        ):
+            return "progress", "approach"
         return None
     # A renewed 105 ms tap can be superseded in ~65 ms. Score a visible,
     # aligned approach before the next acknowledgement replaces its origin.
@@ -128,6 +151,29 @@ def outcome(action, view):
             and math.dist(b, goal) < math.dist(a, goal) - 0.8
         ):
             return "progress", "marker"
+    if (
+        old.track_travel
+        and old.active
+        and view.active
+        and old.player
+        and view.player
+        and not old.resource
+        and action.intent.source
+        in ("Route", "Experiment", "Learned", "Recovery", "Obstacle", "Detour", "GRU")
+        and 1.5 <= math.dist(old.player, view.player) <= 25
+        and aligned(old.player, view.player, move.direction)
+        and any(
+            a.tag == "player"
+            and a.point == old.player
+            and a.confirmed
+            and a.uid == b.uid
+            and b.point == view.player
+            and b.confirmed
+            for a in old.tracks
+            for b in view.tracks
+        )
+    ):
+        return "progress", "avatar"
     if old.player and view.player and math.dist(old.player, view.player) > 0.6:
         # A fixed background cannot prove a collision when the avatar moved.
         return None
@@ -157,6 +203,8 @@ def outcome(action, view):
 class Controller:
     def __init__(self, r, profile, replay):
         self.r, self.profile, self.replay = r, profile, replay
+        self.navigation = Navigation(profile)
+        self.skills = replay.skills
         self.layout = r.allowed
         self.h = r.history
         self.actions = self.layout.actions
@@ -224,13 +272,14 @@ class Controller:
         if action.step <= self.last_ack:
             return
         self.last_ack = action.step
+        self.navigation.applied(action)
         self.last = action
         self.scored = False
         self.bad_health = 0
         self.h.executed(action.intent.label, action.sent)
         self.attempts += 1
         move = action.intent.move
-        if action.intent.source in ("Recovery", "Obstacle"):
+        if action.intent.source in ("Recovery", "Obstacle", "Detour"):
             self.probed.add(action.intent.label)
         if action.intent.source == "Recovery":
             self.recovery += 1
@@ -307,6 +356,7 @@ class Controller:
             h.jumps += int("jump" in a.intent.label)
         else:
             h.failed(a.intent.label, view.frame.start)
+        self.skills.observe(a, event, evidence)
         self.replay.record(a.intent.state, a.intent.label, event)
         return a, event, evidence
 
@@ -351,29 +401,28 @@ class Controller:
         self.r.confirmed += 1
         # An open-ended run already has a complete local objective. Strategy
         # can prefer a visible resource over travel, never supply permission.
+        axes = self.profile.navigation
+        camera = axes in ("egocentric", "steer")
         gather = self.resource_goal or (
             self.flexible
             and v.resource
-            and (not self.route or self.objective == "gather")
+            and (
+                not self.route
+                or self.objective == "gather"
+                or self.skills.prefers("approach")
+            )
         )
         direction = self.route
         # A locally recognized demonstration can supply an initial route.
         # Without a visual match, use only the configured goal or trained policy.
         if not direction and v.example and v.example[2] == "Learned":
             direction = v.example[0].split("|")[0]
-        if (
-            not direction
-            and not gather
-            and not self.r.fast
-            and not self.r.first_person
-            and re.search(r"\bexplore\b", self.goals)
-        ):
-            direction = "right"
         if direction not in self.layout.moves:
             direction = "still"
         if (
             self.last_resource
             and v.resource
+            and not self.profile.anchor
             and math.dist(self.last_resource, v.resource) > 8
         ):
             self.goal_reached = self.stalled = False
@@ -387,7 +436,11 @@ class Controller:
             or v.danger
             or v.lost_health
             or self.bad_health >= 2
-            or (player and v.enemy and math.dist(player, v.enemy) < 20)
+            or (
+                player
+                and v.enemy
+                and math.dist(player, v.enemy) < self.profile.threat_range
+            )
         )
         if (
             (self.stalled or self.goal_reached)
@@ -398,6 +451,7 @@ class Controller:
         if (
             not threatened
             and now >= self.evade_until
+            and not camera
             and (self.attempts >= 7 or self.h.stuck(now) and self.recovery)
         ):
             self.stalled = True
@@ -425,22 +479,36 @@ class Controller:
                     None,
                 )
                 if player and threat:
-                    away = "left" if threat[0] > player[0] else "right"
-                    if away in self.layout.moves and away not in (v.drop, v.wall):
-                        self.evade_direction = away
-                        self.evade_until = now + 0.38
+                    escape = away(player, threat, axes)
+                    if escape in self.layout.moves and escape not in (v.drop, v.wall):
+                        self.evade_direction = escape
+                        self.evade_until = now + (
+                            0.50 if self.skills.prefers("evade") else 0.38
+                        )
             if now < self.evade_until:
                 direction = self.evade_direction
-            if v.drop == direction or self.stalled and now >= self.evade_until:
+            if (
+                direction in (v.drop, v.wall)
+                or self.stalled
+                and now >= self.evade_until
+            ):
                 direction = "still"
             extras = (
                 ("jump",)
-                if "jump" in self.layout.buttons and now >= self.next_jump
+                if axes == "horizontal"
+                and "jump" in self.layout.buttons
+                and now >= self.next_jump
                 else ()
             )
-            if close(v.enemy, 20) and now >= self.next_attack:
+            if close(v.enemy, self.profile.threat_range) and now >= self.next_attack:
                 x, y = map(round, v.enemy)
-                if self.r.mouse and 6 <= x <= 94 and 12 <= y <= 93:
+                click = self.r.mouse and 6 <= x <= 94 and 12 <= y <= 93
+                strike = "attack" in self.layout.buttons
+                if click and (
+                    not strike
+                    or self.skills.prefers("aim")
+                    or not self.skills.prefers("strike")
+                ):
                     return Intent(
                         Decision("near enemy", direction, "click", "tap", x, y),
                         "Threat",
@@ -467,15 +535,30 @@ class Controller:
         ):
             move = self.last.intent.move
             if move.button == "click" and (
-                not close(v.enemy, 20) or math.dist(v.enemy, (move.x, move.y)) > 3
+                not close(v.enemy, self.profile.threat_range)
+                or math.dist(v.enemy, (move.x, move.y)) > 3
             ):
                 return None
-            if move.button == "interact" and not close(v.interact, 7):
+            if move.button == "interact" and not (
+                close(v.interact, self.profile.reach) or pickup_ready(v, self.profile)
+            ):
                 return None
-            if move.button == "attack" and not close(v.enemy, 20):
+            if move.button == "attack" and not close(
+                v.enemy, self.profile.threat_range
+            ):
+                return None
+            if (
+                v.drop
+                and v.drop == move.direction
+                or v.wall
+                and v.wall == move.direction
+                and move.button != "jump"
+            ):
                 return None
             return replace(self.last.intent, maintain=True)
         if now < self.evade_until:
+            if direction == "still":
+                return None
             return Intent(
                 Decision("clear threat", direction, "none", "tap"),
                 "Retreat",
@@ -489,8 +572,11 @@ class Controller:
             or now < self.loop_until
         ):
             return None
+        if threatened:
+            # A hazard with no safe response vetoes ordinary travel.
+            return None
         if (
-            close(v.interact, 7)
+            close(v.interact, self.profile.reach)
             and "interact" in self.layout.buttons
             and now >= self.next_interact
         ):
@@ -513,6 +599,41 @@ class Controller:
                 60,
                 "marker",
             )
+        if camera:
+            path = self.navigation.camera(v)
+            if not path or path.direction not in self.layout.moves:
+                return None
+            if any(d in (v.wall, v.drop) for d in path.direction.split("_")):
+                return None
+            if path.state == "align" and self.attempts >= 60:
+                return None
+            if v.example and not self.r.background:
+                name, _, source = v.example
+                d = name.split("|")[0]
+                compatible = (
+                    d == path.direction
+                    or path.state == "steer"
+                    and path.direction == "up_" + d
+                )
+                if (
+                    compatible
+                    and name == d + "|none"
+                    and name in self.actions
+                    and (source == "Learned" or v.confidence >= 0.85)
+                    and self.replay.score(path.state, name) >= 0
+                ):
+                    return Intent(
+                        Decision("aligned camera lesson", d, "none", "tap"),
+                        source,
+                        60,
+                        path.state,
+                    )
+            return Intent(
+                Decision(path.evidence, path.direction, "none", "tap"),
+                "Camera",
+                60,
+                path.state,
+            )
         if player and v.resource and gather:
             if self.last_resource is None:
                 self.route_lock = 0
@@ -525,20 +646,20 @@ class Controller:
             if distance < 3:
                 self.goal_reached = True
                 return None
-            direction = "left" if v.resource[0] < player[0] else "right"
-            if self.profile.navigation == "four_way":
-                vertical = "up" if v.resource[1] < player[1] else "down"
-                dx, dy = abs(v.resource[0] - player[0]), abs(v.resource[1] - player[1])
-                # Stay on the chosen axis through image jitter. Finish the
-                # smaller residual on the other axis instead of oscillating.
-                last = self.last.intent.move.direction if self.last else ""
-                if (
-                    last == vertical
-                    and dy > 1.5
-                    or (last != direction or dx <= 1.5)
-                    and dy > dx
-                ):
-                    direction = vertical
+            last = self.last.intent.move.direction if self.last else ""
+            direction = approach(player, v.resource, axes, last)
+            if pickup_ready(v, self.profile) and "interact" in self.layout.buttons:
+                # Face the object once before using a tool. No speculative use
+                # when a target is missing or the player is out of reach.
+                if last == direction or self.skills.prefers("harvest"):
+                    if now < self.next_interact:
+                        return None
+                    return Intent(
+                        Decision("near resource", "still", "interact", "tap"),
+                        "Harvest",
+                        80,
+                        "resource",
+                    )
         elif self.last_resource and now - self.last_seen < 0.75:
             # Do not turn around immediately on a single occluded frame.
             return None
@@ -566,6 +687,36 @@ class Controller:
                 and (not v.drop or proposed != v.drop)
             ):
                 direction = proposed
+        if (
+            direction == "still"
+            and not self.route
+            and not v.example
+            and not gather
+            and (self.flexible or "explore" in self.goals)
+            and not self.r.background
+            and not self.r.first_person
+            and self.profile.experiments
+            and getattr(self.r, "allow_experiments", True)
+        ):
+            if (
+                self.last
+                and self.last.intent.source == "Experiment"
+                and now - self.last.sent < 0.29
+            ):
+                if self.last.intent.move.direction in (v.drop, v.wall):
+                    return None
+                return replace(self.last.intent, maintain=True)
+            probe = self.navigation.experiment(
+                v, self.layout.moves, self.replay, self.h
+            )
+            if probe:
+                return Intent(
+                    Decision("calibrated exploration", probe, "none", "step"),
+                    "Experiment",
+                    35,
+                    "probe",
+                )
+            return None
         if v.drop and v.drop == direction:
             return None
         if direction not in self.layout.moves:
@@ -602,6 +753,31 @@ class Controller:
             # A past damage penalty must not make a route impassable forever.
             # Test a previously discouraged jump at most once per session and
             # direction, only with fresh collision evidence.
+            if axes == "four_way" and (
+                jump not in self.actions or self.skills.prefers("sidestep")
+            ):
+                options = (
+                    ("up", "down")
+                    if direction in ("left", "right")
+                    else ("left", "right")
+                )
+                for step in options:
+                    key = step + "|none"
+                    if (
+                        step in self.layout.moves
+                        and step not in (v.wall, v.drop)
+                        and key not in self.probed
+                        and self.replay.score("wall", key) >= 0
+                        and self.h.avoid.get(key, 0) <= now
+                    ):
+                        return Intent(
+                            Decision("side route", step, "none", "step"),
+                            "Detour",
+                            75,
+                            "wall",
+                        )
+                self.stalled = True
+                return None
             probe = (
                 (state == "wall" or failed)
                 and not self.recovery
@@ -616,7 +792,10 @@ class Controller:
                 learned = (
                     self.replay.score(state, jump) >= 0.5
                     or state == "wall"
-                    and self.replay.jump_skill(direction)
+                    and (
+                        self.skills.prefers("vault")
+                        or self.replay.jump_skill(direction)
+                    )
                 )
                 return Intent(
                     Decision(

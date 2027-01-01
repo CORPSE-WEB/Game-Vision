@@ -58,6 +58,8 @@ def ask(role, prompt, *, brief=False, cancel=None):
         model = select(ai, SPECIALISTS.get(role,role))
         if cancel is not None and cancel.is_set():
             return ""
+        from .preferences import load
+        limits=load()
         response = measured(role+" model")(ai.chat)(
             model=model,
             messages=[
@@ -65,9 +67,9 @@ def ask(role, prompt, *, brief=False, cancel=None):
                 {"role": "user", "content": prompt},
             ],
             think=False if brief and model.startswith(("deepseek-r1","gemma4")) else None,
-            keep_alive="5m" if role in ("vision","strategy","learning","trainer") else 0,
-            options={"num_ctx": 8192 if brief else 16384,
-                     "num_predict": 850 if brief else 4096, "temperature": 0.2},
+            keep_alive=str(limits["warm"])+"m" if role in ("vision","strategy","learning","trainer") else 0,
+            options={"num_ctx": limits["context"],
+                     "num_predict": min(limits["tokens"],850) if brief else limits["tokens"], "temperature": 0.2},
         )
         if cancel is not None and cancel.is_set():
             return ""

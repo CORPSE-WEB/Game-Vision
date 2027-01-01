@@ -11,6 +11,8 @@ python -m pytest -q --cov=gamesight --cov-report=term --cov-report=xml test_*.py
 if command -v xvfb-run >/dev/null && command -v xdotool >/dev/null; then
     GV_TEST_DEMO=1 xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" \
         python -m coverage run --append smoke.py
+    GV_TEST_DEMO=1 xvfb-run -a -s "-screen 0 2304x960x24 -nolisten tcp" \
+        python -m coverage run --append verify_desktop.py
     python -m coverage report
     python -m coverage xml
 fi

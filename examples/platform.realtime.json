@@ -1,0 +1,14 @@
+{
+  "navigation": "horizontal",
+  "controls": {"left": "Left", "right": "Right", "jump": "space"},
+  "track_travel": true,
+  "threat_range": 36,
+  "route": "right",
+  "sensors": {
+    "enemy": {"box": [0, 48, 100, 56], "low": [154, 126, 95], "high": [242, 219, 185], "pixels": 100, "mode": "nearest"},
+    "death": {"box": [0, 0, 72, 6], "low": [0, 0, 0], "high": [65, 65, 65], "pixels": 55},
+    "player": {"box": [0, 16, 56, 82], "low": [0, 0, 0], "high": [65, 65, 65], "pixels": 105},
+    "hud": {"box": [0, 0, 100, 12], "low": [212, 118, 56], "high": [255, 195, 178], "pixels": 5000, "mode": "presence"},
+    "field": {"box": [0, 49, 100, 99], "low": [208, 149, 0], "high": [255, 240, 180], "pixels": 2000, "mode": "presence"}
+  }
+}

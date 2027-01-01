@@ -12,6 +12,7 @@ def connect(*, transfer=False):
     CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, game TEXT, goal TEXT,
         started REAL, status TEXT, actions INTEGER DEFAULT 0, progress INTEGER DEFAULT 0,
         blocked INTEGER DEFAULT 0, reward REAL DEFAULT 0, notes TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS session_meta(session INTEGER PRIMARY KEY,duration REAL,checkpoint TEXT,confidence REAL,survival REAL);
     CREATE TABLE IF NOT EXISTS skills(profile TEXT, scene TEXT, action TEXT, value REAL,
         visits INTEGER, PRIMARY KEY(profile,scene,action));
     CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, session INTEGER,
@@ -37,6 +38,7 @@ def connect(*, transfer=False):
 class Coach:
     def __init__(self,slug,goal,profile,record=False):
         self.record=record
+        self.started=time.monotonic()
         self.db=connect(transfer=True)
         self.db.execute("UPDATE sessions SET status='Interrupted' WHERE status='Running'")
         self.id=self.db.execute("INSERT INTO sessions(game,goal,started,status) VALUES(?,?,?,'Running')",
@@ -141,6 +143,12 @@ class Coach:
                      f"Last pause · {run.last_pause or 'No decision completed'}")
         self.db.execute("UPDATE sessions SET status=?,actions=?,progress=?,blocked=?,reward=?,notes=? WHERE id=?",
                         (status,run.sent,self.good,self.bad,run.reward_total,notes,self.id))
+        deaths=self.db.execute("SELECT min(observed) FROM (SELECT observed FROM transitions WHERE session=? AND event='death' UNION ALL SELECT observed FROM session_events WHERE session=? AND event='death')",(self.id,self.id)).fetchone()[0]
+        trial=getattr(run,"trial",None)
+        timing=getattr(run,"timing",None)
+        self.db.execute("INSERT OR REPLACE INTO session_meta VALUES(?,?,?,?,?)",(self.id,
+            time.monotonic()-self.started,getattr(trial,"version",""),getattr(timing,"confidence",None),
+            deaths-self.started if deaths and deaths>=self.started else None))
         self.db.commit()
         if status!="Running":
             from .backend.metrics import report
