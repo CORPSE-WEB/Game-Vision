@@ -2,7 +2,54 @@
 
 Local development and testing on 1 January 2027. Use only in single-player, private tests or explicitly permitted environments. See [setup and safety](README.md) and [worker boundaries, controls, label collection, rewards and rollback](REALTIME.md).
 
-## What changed
+## 2.1.1 desktop and cross-game validation
+
+The comparison starts at `c80fdb4`. See the [desktop guide](DESKTOP.md), [game profile guide](UNIVERSAL.md) and [screenshots](screenshots/). Earlier 2.1 measurements follow this section and refer to a different build.
+
+### Application checks
+
+- The old task launcher explicitly disabled every tab. The new task owner reserves conflicting resources and marshals results to Tk. Autonomous play requires no model reservation. Settings and logs remain accessible.
+- Local quality checks passed with 199 tests and 25 subtests. Unit coverage measured 61% and combined coverage with the Tk and X11 checks reached 82%. The tests exercised held-input crash release, F8, takeover, profile import and preservation, failure rollback using disposable data and resource conflicts.
+- The virtual desktop test deliberately stalled four worker types one at a time. Memory analysis, team, continuous training and development review stayed alive through ten page switches each. Individual cancellation succeeded. Maximum switch time was 9.41 ms in the coverage run and 8.00 ms using installed modules. These were injected stalls. No long training job or large model was benchmarked by this check.
+- All page groups and settings categories opened, including a compact window test. The installed demo captured 214 frames at 40.08 FPS and collected two beacons while exercising pause, resume, navigation and emergency stop. Settings survived a restart. The shortcut opened the installed 2.1.1 window on a private X server with temporary preferences and closed normally.
+- The verified installer compared 67 managed source files and the launcher. All 48 previously stored application data files matched their original SHA-256 values. The development branch keeps a repository-wide [completion workflow](AGENTS.md).
+
+### Short measurements on the development system
+
+| Workload | Before | 2.1.1 |
+| --- | ---: | ---: |
+| Idle desktop, 8 seconds, process CPU as a share of one core | 0.14% | 0.34% |
+| Idle desktop peak RSS | 100,116 KiB | 100,468 KiB |
+| Headless endurance harness, 18.1 seconds | 59.71 FPS | 59.75 FPS |
+| Harness peak RSS | 115,232 KiB | 115,224 KiB |
+| Harness actions / collections | 82 / 11 | 81 / 11 |
+
+These are single samples, including initial background activity. The small differences do not establish a speed improvement. The sustained one-hour test below predates the UI changes. The updated UI has no fresh hour-long test or controlled renderer FPS comparison. The 60 FPS capture, 20–60 Hz decisions, sub-100 ms emergency reaction, sub-20 ms dispatch and under 10% gaming FPS loss figures are targets.
+
+In the delayed-strategy fixture 99 of 108 dispatches occurred during an injected 25-second wait. It cleared the obstacle, combined inputs and attacked after 22.66 ms. Capture ran at 59.69 FPS and decisions at 59.68 Hz. Dispatch p95 was 0.04 ms and capture-to-input p95 was 5.25 ms with simulated input. One obsolete decision expired. There were no held inputs on exit.
+
+With model and network requests trapped, a freshly trained simulator GRU achieved 97.2% accuracy on 2,520 held-out samples out of 12,600 total. Confident correct and wrong fractions were 96.3% and 1.9%. In 30.06 seconds it produced 397 actions in four directions alongside 27 route and four retreat actions. The test recorded 18 collections, 59.64 decisions/s, 1.462 ms p95 neural inference and 75.96 ms from injected projectile to retreat. No model service or network calls occurred. This validates the trained controller in the offline test environment only.
+
+### Offline gameplay
+
+| Environment | Observed result | Limits |
+| --- | --- | --- |
+| Terraria single-player, installed build, private X11 display | 25.22 seconds, 1,491 frames, 59.63 capture FPS, 59.67 perception Hz, 59.65 decisions/s. 60 route, one threat and one recovery dispatch. No language calls, reversals or held keys at exit. Inventory check sent zero inputs in 179 frames. | 55 terrain shifts were visual estimates. The character reached a dark pit. No verified kills, resource gains or reliable cave exit. A later death occurred after the timed controller stopped. |
+| SuperTux 0.6.3, real desktop | Moved from x 96 to 362 and jumped onto a platform in one run. Other trials produced retreats, jumps and a death. | The final sensitivity trial produced 20 defensive attempts with no rated progress. Platformer control still needs calibration. |
+| MiniWorld OneRoom, first-person | Reached the goal in 23, 20, 33 and 41 steps on seeds 1–4. | Single room, bounded visual search. |
+| CarRacing-v3 | Reached 62, 70, 76 and 75 new tiles on seeds 1–4. | Partial laps. |
+| Crafter survival | Collected 1, 2, 1 and 1 wood on seeds 1–4. | One trial ended early. Long-term survival remains unproven. |
+| Beacon Run, top-down, and transfer to Crafter | Four donor collections. With shared approach evidence the recipient chose the target over the opposite default route and collected one wood. | One positive transfer trial. It does not demonstrate general cross-game mastery. |
+
+The installed Terraria run had 12.75 ms p95 frame age, 1.25 ms p95 input dispatch and 13.72 ms p95 software reaction. The parent peaked at 124,872 KiB RSS. System-wide averages over 124 samples were 42.5% CPU, 31.4% GPU, 2.56 GiB VRAM used and 18.21 GiB RAM available. These include other workloads. No independent game-renderer sample was obtained in this run. The three simulator environments used rendered pixels and software keys. All 13 simulator trials including transfer passed their narrow checks with no language calls or held controls. The desktop runs used real windows. Universal autonomous gameplay remains experimental.
+
+### Remaining gaps
+
+Game-specific recognition depends on calibration. Unseen games, robust combat and repeatable cross-session improvement need longer trials. The desktop supports reviewed templates and existing detectors. End-to-end detector training, an independent server, per-agent GPU accounting, arbitrary runtime device selection, automatic hardware quotas and a production signed update drill remain outstanding. Some network cancellations complete when the in-flight call returns. No Steam release or Windows build has been certified.
+
+## Initial 2.1 report
+
+### What changed
 
 The local starting point was `ed4a484` on `feature/local-realtime-overhaul`. It already had independent workers. The earlier implementation on `main` is covered by the [historical comparison](REALTIME.md#historical-measurements-before-21). The 2.1 baseline exposed a second cause of pauses. At night the character moved while its visual progress counter stayed at zero. This exhausted the retry budget, even though the model and input threads were responsive.
 

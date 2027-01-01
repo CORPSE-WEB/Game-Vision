@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 2.1.1 desktop and multi-game profiles
+
+- Replace global navigation locking with independent background jobs, conflict checks, individual cancellation, pause where supported and a persistent emergency stop.
+- Consolidate the desktop into ten sidebar pages. Add a live viewer, configurable overlays, local library, session charts, agent management, measured performance history and settings.
+- Add manual GitHub update checks, confirmation, integrity checks and recovery. Verify the installed sources and launcher during local upgrades.
+- Isolate game-specific recognition, add declarative movement and sensor profiles, support bounded trials and share verified effects across compatible games.
+- Add regression tests, a multi-game harness, screenshots and the [mandatory completion workflow](AGENTS.md). See [measurements and limitations](GAME_VISION_2_1.md).
+
 ### 2.1 autonomous gameplay
 
 - Remove language-model authorization from all Play and takeover paths. Use local recognition for generic profiles. Restrict optional asynchronous planning to broad objectives, and add a process-wide language-model off switch and an offline trained-policy test.

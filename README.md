@@ -1,12 +1,18 @@
-# Game Vision 2.1
+# Game Vision 2.1.1
 
 Game Vision controls a selected X11 or XWayland game window in single-player, private tests or explicitly permitted environments. The live controller reads the latest frame and runs local visual rules independently of optional model requests. See [the 2.1 development report and measured limits](GAME_VISION_2_1.md), [worker architecture and game profiles](REALTIME.md) and the [earlier 2.0 experiments](GAME_VISION_2.md).
 
-Launch Game Vision from Applications or run `python agent.py` in the development environment. To upgrade an existing desktop installation, stop Game Vision and run `./reinstall-game-vision.sh` from this checkout. It uses `~/local-ai-agent/venv`, backs up code and learning data, tests, installs and verifies data checksums. Reopen the app after upgrading.
+Launch Game Vision from Applications or run `python agent.py` in the development environment. To upgrade an existing desktop installation, stop Game Vision and run `GV_KEEP_BACKUPS=1 ./reinstall-game-vision.sh` from this checkout. It uses `~/local-ai-agent/venv`, backs up code and learning data, tests, installs and verifies data checksums. Reopen the app after upgrading.
+
+**[Desktop guide and screenshots](DESKTOP.md) · [Add a game or run genre tests](UNIVERSAL.md) · [Development workflow](AGENTS.md)**
+
+![Game Vision dashboard during a local Beacon Run test](screenshots/dashboard.png)
+
+The sidebar stays available during gameplay and agent tasks. **Tasks** shows active workers, conflicts and individual cancellation. **Emergency stop** and F8 remain available on every page. For a first test open the demo game and choose Play. Training and model selection are optional. Game compatibility is experimental.
 
 ### Play with language models disabled
 
-Play never requires a language model to approve inputs, recognize gameplay, resume after manual control or recover from a collision. For a supervised offline test start the installed launcher with the following environment setting. It applies only to this process. Leave optional Guide research and chat closed.
+Play never requires a language model to approve inputs, recognize gameplay, resume after manual control or recover from a collision. For a supervised offline test start the installed launcher with the following environment setting. It applies only to this process. Leave optional game research and chat closed.
 
 ```sh
 GV_NO_LANGUAGE_MODELS=1 GV_METRICS=1 ~/local-ai-agent/venv/bin/python -B ~/local-ai-agent/game_vision.py
@@ -24,29 +30,29 @@ The native Terraria profile expects a classic HUD. It can move and jump using th
 
 ### Teach a local policy
 
-1. Check the selected layout and press Teach during authorized gameplay. Use at least three separate sessions for held-out evaluation, preferably five or more for calibration. Stop before changing the layout.
-2. After gameplay, open Lab → Dataset, then Train GRU + inverse. The Lab expects a separate Linux Python environment at `~/.local/share/game-vision-lab/vision/bin/python` with NumPy, OpenCV and a compatible PyTorch build. Set `GV_SERIES_LIMIT` to change the default 100,000-sample limit. PyTorch runs only in the training interpreter.
-3. Enable the temporal controller for a supervised foreground test. Low-confidence actions are withheld. A separately confirmed visual route can continue. Review outcomes in History. An inferred video action never becomes a human label.
+1. Check the selected layout and open Training → Demonstrations and press Teach during authorized gameplay. Use at least three separate sessions for held-out evaluation, preferably five or more for calibration. Stop before changing the layout.
+2. After gameplay, open Advanced → Learning lab → Dataset, then Train GRU + inverse. The Lab expects a separate Linux Python environment at `~/.local/share/game-vision-lab/vision/bin/python` with NumPy, OpenCV and a compatible PyTorch build. Set `GV_SERIES_LIMIT` to change the default 100,000-sample limit. PyTorch runs only in the training interpreter.
+3. Enable the temporal controller for a supervised foreground test. Low-confidence actions are withheld. A separately confirmed visual route can continue. Review outcomes in Learning. An inferred video action never becomes a human label.
 4. For object calibration use the [private clip review workflow](REALTIME.md#local-labels-and-templates). Keep recordings and weights outside the checkout.
 
 ## Select and research
 
 1. Open the desired game on the intended account. For online games choose a mode where automated play is permitted. The controller uses the current window and does not change Steam accounts, log in, join matches or bypass anti-cheat.
-2. In Play, choose Select window. Guide can optionally research a recognized Steam game on selection. This is off by default. For other windows, including browsers, enter the public title on Guide and choose Research. Keep browser games in a dedicated window. A title change stops browser control.
-3. Research sends public game identifiers and search terms to Steam, Wikipedia and YouTube. It uses yt-dlp, local Ollama and the configured vision model. A YouTube video ID overrides automatic expert selection. Recommendations rely on titles, descriptions, available English captions and sampled preview frames. A title cannot verify professional status. Review the source links in Guide, especially for sequels or custom keybinds. Search again to refresh saved notes.
-4. Play automatically shows the AI objective and active key bindings. Your saved edits take priority, followed by supported Steam game files (Valve user_keys_default.vcfg plus overrides when the game process identifies its account), then documented guide keys. Guide can switch off saved-key priority for the current selection. Edit keys saves corrections. An unverified WASD preset is clearly labeled. When research is unavailable the AI follows the visible in-game objective. The editor supports four directions, four actions and optional mouse controls. [Realtime profiles](REALTIME.md#profiles-and-controls) can extend the mapped actions with sprint, crouch, tools and chords. CLI sessions and offline training reuse available cached guides.
+2. In Play, choose Select window. Game Library → Research can optionally research a recognized Steam game on selection. This is off by default. For other windows, including browsers, enter the public title under Research and choose Research. Keep browser games in a dedicated window. A title change stops browser control.
+3. Research sends public game identifiers and search terms to Steam, Wikipedia and YouTube. It uses yt-dlp, local Ollama and the configured vision model. A YouTube video ID overrides automatic expert selection. Recommendations rely on titles, descriptions, available English captions and sampled preview frames. A title cannot verify professional status. Review the source links under Research, especially for sequels or custom keybinds. Search again to refresh saved notes.
+4. Play automatically shows the AI objective and active key bindings. Your saved edits take priority, followed by supported Steam game files (Valve user_keys_default.vcfg plus overrides when the game process identifies its account), then documented guide keys. Research can switch off saved-key priority for the current selection. Edit keys saves corrections. An unverified WASD preset is clearly labeled. When research is unavailable the AI follows the visible in-game objective. The editor supports four directions, four actions and optional mouse controls. [Realtime profiles](REALTIME.md#profiles-and-controls) can extend the mapped actions with sprint, crouch, tools and chords. CLI sessions and offline training reuse available cached guides.
 5. Choose 1 hour, 2 hours, 4 hours, a shorter preset or type 1–240 minutes. Preview sends no inputs. Start Play in a playable scene and focus the selected window. F8 or Stop ends a run. Verify F8 before relying on it. Background control is available for the built-in demo. Keep mouse control in the foreground. Native Wayland-only windows, some input systems and some game genres are unsupported.
 
 ## Team
 
-Chat shares recent conversation across the local roles for the selected game while the app is open. Auto asks the coordinator to route your question. All agents requests sequential replies and asks the coordinator to select one. You can pick a single specialist. Responses are advisory and the ranking can be wrong. Chat runs between sessions. Local Ollama tasks and answers are logged under ~/.local/share/game-vision/agents/memory. Research is stored under ~/.local/share/game-vision/guides. Keep credentials out of chat.
+AI Team → Conversation shares recent conversation across the local roles for the selected game while the app is open. Auto asks the coordinator to route your question. All agents requests sequential replies and asks the coordinator to select one. You can pick a single specialist. Responses are advisory and the ranking can be wrong. Conversations run as background tasks. Local Ollama tasks and answers are logged under ~/.local/share/game-vision/agents/memory. Research is stored under ~/.local/share/game-vision/guides. Keep credentials out of chat.
 
-Teach records demonstrations. Predict tests lessons without sending keys. Tips and F7 request local advice. Screen uses OBS for observation. The separate continuous Steam rotation in Agents still requires Offline Mode and the authorized list in ~/.local/share/game-vision/agents/autonomous.json.
+Teach records demonstrations. Predict tests lessons without sending keys. Advice and F7 request local advice. Play → Capture uses OBS for observation. The separate continuous Steam rotation in Training → Practice still requires Offline Mode and the authorized list in ~/.local/share/game-vision/agents/autonomous.json.
 
 
 ## Development and monitoring
 
-Open Performance in the header during a session for Linux CPU, memory, AMD GPU, capture throughput and recent local inference timings. Screen → Share Wayland window opens a one-window desktop portal for observation with the local vision model. Use Stop to close sharing. Game input requires a verified X11 or XWayland window.
+Open Performance in the sidebar during a session for Linux CPU, memory, AMD GPU, capture throughput and recent local inference timings. Play → Capture → Share Wayland window opens a one-window desktop portal for observation with the local vision model. Use Stop to close sharing. Game input requires a verified X11 or XWayland window.
 
 Run `./verify.sh` for offline unit tests and the Xvfb dashboard check. Reinstallation normally keeps the five newest verified installer snapshots. Use `GV_KEEP_BACKUPS=1 ./reinstall-game-vision.sh` to retain them all. Unknown or incomplete backup folders are left alone. Reinstall performs no Git operations. The separate `./backup.sh` can commit and push changes. Review it before use.
 
@@ -62,7 +68,7 @@ Select Play for control. Preview observes only. In a playable scene, use Test st
 
 ## Training and review
 
-Choose a game and open History in the Activity toolbar. Play now records local session summaries and per-scene action values under ~/.local/share/game-vision/sessions.sqlite. A sent input is an attempt. Live Play rates changes in tracked movement, terrain, health and other supported visual evidence. Unclear outcomes carry no learning credit. The history graph shows the share of rated actions associated with progress, oldest on the left, up to 16 runs with the selected window profile. Sessions can have different objectives and lengths.
+Choose a game and open Learning → Replay → Open replay inspector. Play now records local session summaries and per-scene action values under ~/.local/share/game-vision/sessions.sqlite. A sent input is an attempt. Live Play rates changes in tracked movement, terrain, health and other supported visual evidence. Unclear outcomes carry no learning credit. The history graph shows the share of rated actions associated with progress, oldest on the left, up to 16 runs with the selected window profile. Sessions can have different objectives and lengths.
 
 * Practice loop permits optional strategic suggestions for an open-ended goal such as “auto”. Explicit objectives remain local. A bounded local replay of attributed outcomes adjusts future movement and jump choices. Continuous offline training uses practice mode and cached guides.
 * Marker reflexes use an explicit two-color goal such as “Move blue player to yellow beacon” on a locally recognized scene. Losing either marker interrupts tracking.
@@ -77,7 +83,7 @@ Use Open demo game, then Play. The built-in collection goal uses a local pixel t
 
 During Play, manual gameplay keys temporarily yield control. After release and a short quiet interval, Game Vision checks a new frame before acting. The session clock continues. F8 or Stop ends the run. Live input outside the built-in demo requires the selected window to have focus. The CLI requires --bots-allowed for live Play. Use this only offline or where bots are explicitly permitted. Keep the game open and unminimized.
 
-Screen → Play and OBS capture target adjusts preview sampling (15, 30 or 60 FPS, default 60). Capture FPS measures Game Vision frames. Game rendering and model decisions have separate rates. The live dashboard skips duplicates and prioritizes the newest preview.
+Play → Capture → Play and OBS capture target adjusts preview sampling (15, 30 or 60 FPS, default 60). Capture FPS measures Game Vision frames. Game rendering and model decisions have separate rates. The live dashboard skips duplicates and prioritizes the newest preview.
 ## Manual learning during Play
 
 Enable learning under Agents and focus the selected game. Hold mapped movement keys to demonstrate a route. Local profiles check sampled frames for gameplay. Generic windows need calibrated visual markers or a close match to five existing layout examples. Resume never waits for model review. Demonstrations are hints and receive no success credit by themselves. It ignores unfocused windows and does not learn mouse trajectories. F8 stops the run.
@@ -108,7 +114,7 @@ For runtime only, install `requirements.txt` in the virtual environment and run 
 
 The desktop, CLI and local SQLite databases are the application interfaces. Run `python agent.py --help` for modes. Start with Preview and test against Beacon Run. There is no inbound HTTP API. Keep .env files, OBS credentials, Steam accounts and Claude sign-ins outside Git. GitHub Actions uses its repository token for the manual release job. Put future deployment credentials in GitHub Actions Secrets and restrict access to the job that needs them.
 
-Play uses cached guide information and local inference only. Guide research is a separate opt-in network feature. Binding changes apply to the next run. Supported installed controls include the active Terraria input profile. Chat → Claude sends your question, recent conversation and game context to Anthropic through the signed-in Claude CLI. Auto and All agents use local models outside Play.
+Play uses cached guide information and local inference only. Guide research is a separate opt-in network feature. Binding changes apply to the next run. Supported installed controls include the active Terraria input profile. AI Team → Conversation → Claude sends your question, recent conversation and game context to Anthropic through the signed-in Claude CLI. Auto and All agents use local models outside Play.
 
 ## Session diagnostics
 
@@ -120,7 +126,7 @@ Compare capture_fps, strategy_mean_ms (when available), per-source reaction perc
 
 ## Optional learning lab
 
-Open **Lab** in the header. The desktop runs without the optional environments. On the provisioned Linux machine they live under `~/.local/share/game-vision-lab`. Version inventories are in its logs directory. Model weights, third-party repositories and game files are excluded from the Git repository.
+Open **Advanced → Learning lab**. The desktop runs without the optional environments. On the provisioned Linux machine they live under `~/.local/share/game-vision-lab`. Version inventories are in its logs directory. Model weights, third-party repositories and game files are excluded from the Git repository.
 
 - **Local HUD detections** starts a CPU worker on the next Play or Preview. It checks a limited vocabulary and draws labeled boxes in the preview. The worker has no input access. Play can use recent profile detections for object positions and menu vetoes. Browser windows are excluded. For optional single-thread CPU inference on custom YOLOX exports, install `requirements-vision.txt` into the Lab vision environment and launch with `GV_ONNX_RUNTIME=1`. The Hollow Knight worker uses the bundled detector with the existing Linux capture path.
 - **Train movement** fits a small classifier on a selected profile's demonstrations. It holds out blocks of frames. A model must beat the most common action and reach at least 60% validation accuracy. It only breaks uncertain votes for mapped movement when similar examples agree. A rejected run keeps the active checkpoint. Restore previous takes effect next run.
