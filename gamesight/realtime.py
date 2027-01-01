@@ -1,6 +1,7 @@
 """Single-producer latest-value pipelines. Only the session owner can send input."""
 
 import json
+import math
 import queue
 import threading
 import time
@@ -10,6 +11,7 @@ from contextlib import closing, nullcontext
 import cv2
 
 from . import tracking
+from .backend.vision import HOLD
 from .controls import GameWindow
 from .motion import Lane
 from .observe import FocusAway, Stop, TransientView
@@ -161,9 +163,13 @@ class Pipeline:
         self.invalid = 0
         self.current = None
         self.last_command = 0
+        self.last_check = 0
         self.last_frame = 0
         self.reason_at = self.idle_at = 0
         self.neural = None
+        self.started = time.monotonic()
+        self.last_capture_problem = ""
+        self.next_diagnosis = self.started + 0.5
 
     def hold(self, reason, rejected=False):
         r = self.r
@@ -212,8 +218,11 @@ class Pipeline:
                 src.win = src.client
 
                 def validate():
+                    if src.private:
+                        src.private.check(src.selected)
                     if not src.focused()[0]:
                         raise FocusAway()
+                    src.check_visibility()
 
             period = 1 / max(15, min(60, r.capture_fps))
             while not self.done.is_set() and not r.stop.is_set():
@@ -230,12 +239,13 @@ class Pipeline:
                     if time.monotonic() - start > MAX_FRAME:
                         raise TransientView("Capture deadline missed")
                     r.timing.captures.append(start)
+                    self.last_capture_problem = ""
                     self.publish(self.raw, (start, frame, self.invalid))
                 except TransientView as exc:
                     self.invalid += 1
                     if not r.last_pause:
                         r.tell("Input paused · " + str(exc)[:100])
-                    r.last_pause = str(exc)
+                    self.last_capture_problem = r.last_pause = str(exc)[:100]
                     self.publish(self.raw, (start, None, self.invalid))
                 self.done.wait(max(0, period - (time.monotonic() - start)))
 
@@ -285,6 +295,7 @@ class Pipeline:
                     "capture unavailable" if image is None else "stale capture"
                 )
                 continue
+            vision_start = time.monotonic()
             h, w = image.shape[:2]
             width = getattr(r, "capture_width", 640)
             if w > width:
@@ -409,7 +420,9 @@ class Pipeline:
                 prediction = remote = example = None
                 sequence += 1
                 r.timing.confidence = None
-            r.timing.views.append(time.monotonic())
+            finished = time.monotonic()
+            r.timing.views.append(finished)
+            r.timing.perception.append(finished - vision_start)
             verified = sum(t.confirmed for t in v.tracks)
             r.timing.tracks = verified, len(v.tracks) - verified
             self.latest = v
@@ -502,15 +515,41 @@ class Pipeline:
                 pass
             credit = c.evaluate(v)
             if credit:
+                r.timing.evidence(credit[1])
                 r.timing.outcome(self.profile.rewards[credit[1]], c.loops)
                 self.record(self.feedback, *credit, v)
             unassigned = c.environmental_loss(v, credit)
             if unassigned:
                 penalty = self.profile.rewards[unassigned]
+                r.timing.evidence(unassigned)
                 r.timing.setback(penalty)
                 self.record(self.event, v, unassigned, penalty)
             intent = c.plan(v)
-            r.timing.selection(now, bool(intent and not intent.maintain))
+            chosen = bool(intent and not intent.maintain)
+            if (
+                chosen
+                and c.last
+                and intent.label == c.last.intent.label
+                and (
+                    now - c.last.sent < HOLD[c.last.intent.move.duration] - 0.045
+                    and self.current is not None
+                )
+            ):
+                r.timing.coalesced += 1
+                chosen = False
+            r.timing.selection(now, chosen)
+            objective = c.objective or (
+                "gather" if c.resource_goal else c.route or "local policy"
+            )
+            combat = ""
+            if v.enemy:
+                if not r.mouse and "attack" not in c.layout.buttons:
+                    combat = "Avoidance only · mouse disabled and no mapped attack"
+                elif v.player and math.dist(v.enemy, v.player) >= c.reach:
+                    combat = "Outside configured weapon range"
+                elif now < c.next_attack:
+                    combat = "Attack cooling down"
+            r.timing.observe(v, objective, combat)
             # Revalidating on a new local view cannot refresh an older model
             # observation. Carry its original deadline through the input check.
             if intent:
@@ -533,6 +572,18 @@ class Pipeline:
 
     def release(self):
         r = self.r
+        if self.current:
+            action = self.current
+            move = action.intent.move
+            if (
+                action.intent.source
+                in ("Route", "Recovery", "Obstacle", "Detour", "GRU", "Learned")
+                and move.direction != "still"
+                and time.monotonic() - action.sent
+                < min(0.16, HOLD[move.duration] * 0.5)
+            ):
+                action.interrupted.set()
+                r.timing.interruptions += 1
         if (
             r.win.held
             or getattr(r.win, "pressed", False) is True
@@ -548,6 +599,7 @@ class Pipeline:
         start = v.frame.start
         now = time.monotonic()
         latest = self.latest
+        self.last_check = now
         if v.unsafe:
             self.release()
             self.hold(v.reason or "unsafe scene")
@@ -581,11 +633,21 @@ class Pipeline:
                     self.record(r.coach.ended, self.current.step, now)
                 self.current = None
             elif intent is not None and (
-                intent.label == old.label or intent.priority < old.priority
+                intent.label == old.label
+                or (
+                    intent.priority < old.priority
+                    and not (
+                        intent.source in ("Threat", "Retreat")
+                        and (v.incoming or v.lost_health)
+                        and intent.move.direction != old.move.direction
+                    )
+                )
             ):
                 if intent.label != old.label:
                     self.hold("higher priority hold", True)
                 return
+        if self.current and intent is None and self.keep_jump(v, now):
+            return
         if self.current:
             self.release()
         # A continuity hint may maintain a live hold, never re-arm a released one.
@@ -606,8 +668,8 @@ class Pipeline:
                                 r.last_pause
                                 if controller.stalled and r.last_pause
                                 else (
-                                    "no safe threat response"
-                                    if v.enemy or v.danger
+                                    r.timing.combat or "no safe threat response"
+                                    if v.enemy or v.danger or v.incoming
                                     else (
                                         "no mapped route or confident proposal"
                                         if not controller.route
@@ -658,7 +720,7 @@ class Pipeline:
         r.timing.renewals += int(continuing)
         sent = time.monotonic()
         r.timing.ages.append(now - start)
-        r.timing.add(intent.source, start, cost, now, True)
+        r.timing.add(intent.source, start, cost, now, True, renewal=continuing)
         a = Applied(r.sent, intent, v, sent)
         self.current = a
         if r.coach:
@@ -682,6 +744,50 @@ class Pipeline:
             )
             self.record(r.coach.snapshot, r, v.frame, "unclear", a.step)
         self.sent.put_nowait(a)
+
+    def keep_jump(self, view, now):
+        """A disappearing target ends the click. Never extend or restart a jump."""
+        r = self.r
+        old = self.current.intent
+        if not (
+            view.active
+            and not view.unsafe
+            and now < r.held_until
+            and old.source == "Threat"
+            and old.move.button == "click"
+            and "jump" in old.extra
+            and r.win.held
+            and not (view.lost_health or view.incoming or view.danger)
+            and old.move.direction
+            not in (view.drop, view.wall, self.controller.blocked_edge)
+        ):
+            return False
+        if getattr(r.win, "pressed", False) is True:
+            if not hasattr(r.win, "release_button"):
+                return False  # Atomic adapters must release the whole chord.
+            r.win.release_button()
+            watch = getattr(r.win, "watch", None)
+            if watch:
+                watch.arm(r.held_until, [r.win.codes[k] for k in r.win.held], False)
+        return True
+
+    def diagnose(self, now):
+        """Report missing work even if no proposal reaches execute()."""
+        if now < self.next_diagnosis:
+            return
+        self.next_diagnosis = now + 0.5
+        timing = self.r.timing
+        if now - max(self.started, self.last_check) < 0.5:
+            return
+        if not timing.captures or now - timing.captures[-1] >= 0.5:
+            reason = self.last_capture_problem or "capture worker not publishing"
+        elif not timing.views or now - timing.views[-1] >= 0.5:
+            reason = "perception worker not publishing"
+        else:
+            reason = "decision worker not publishing"
+        self.release()
+        timing.scene = "paused · " + reason
+        self.hold(reason)
 
     def play(self):
         r = self.r
@@ -712,6 +818,7 @@ class Pipeline:
                 try:
                     cmd = self.commands.get(timeout=0.008)
                 except queue.Empty:
+                    self.diagnose(time.monotonic())
                     continue
                 self.current_generation = cmd[1]
                 self.execute(*cmd)

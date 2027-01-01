@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Gameplay reliability candidate
+
+- Separate defensive inputs and health penalties from navigation retries. Give safe jumps time to finish and interrupt stale clicks. Check weapon range and cooldown against the local profile.
+- Bound alternate routes using acknowledged turns, travel evidence, a cooldown and short-term terrain signatures. Reconsider a stalled path after observed movement during a retreat.
+- Track additional night candidates, distinguish gradual paths from drops and filter pulsing health readings in the Terraria adapter. Keep screen-specific cues outside the shared controller.
+- Pin the capture reader to the private session, recheck input leases between device writes and distinguish missing workers from deliberate pauses.
+- Add stage latency, new-action latency, repeated proposals, movement estimates, health events and verified goal counts. See [hardware results and outstanding release criteria](GAME_VISION_2_1.md).
+
 ### 2.1.2 gameplay dispatch and isolated input
 
 - Separate evaluated views, proposals, dispatches, renewals, transport events, rejection reasons and visually attributed results. Clear stale demonstration labels on return to Play.

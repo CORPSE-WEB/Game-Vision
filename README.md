@@ -24,6 +24,14 @@ Use Play. A calibrated game can run from local visual rules alone. Enable **Temp
 
 To reproduce the trained offline test, use the development setup below with the isolated Lab training environment. `verify_offline.py` trains from disposable simulator sessions, disables language access, traps attempted model and network calls and requires sustained GRU dispatch, real Beacon Run collections, a response to a test projectile, continued neural movement and release. It never installs simulator weights in the desktop.
 
+### Reliability candidate on the development branch
+
+The installed version remains 2.1.2 while the next milestone is being tested. Choose an open exploration objective to allow evidence-based detours. Use a single direction to prevent route reversal during recovery. Configure `attack_range` and `attack_interval_ms` in a [local profile](REALTIME.md#defense-and-route-recovery) to match the equipped weapon. Keep pointer input off until you have checked the cues in a disposable world.
+
+In **Performance**, check new dispatches separately from renewals, the current scene and waiting reason, health losses, and verified goals. A terrain estimate measures relative motion and can include knockback. It cannot establish combat success. See the [development report](GAME_VISION_2_1.md) for the installed hardware trials and remaining issues.
+
+**Terraria test warning.** Use disposable saves and leave MangoHud off for now. The Vulkan client crashed during shutdown with the overlay enabled. Steam's own crash reporter can submit dumps independently of Game Vision's local-only model settings. The controller still dies in combat and can pause at a suspected drop. Supervise the session and be ready to stop.
+
 ### First single-player test
 
 Use a disposable Terraria world, a windowed client and the classic heart and hotbar display. Select the game, verify the key bindings, enter “Explore right and jump over obstacles” and start Play with mouse control off. Confirm permission and focus the game. Check the Performance panel, then press F8 to stop. Try the opposite direction in a new run. Open inventory or settings should interrupt input. If the HUD is unrecognized, stop and check the profile. Recognition and route selection are estimates. Supervise the test.

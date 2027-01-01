@@ -39,6 +39,11 @@ class Replay:
                 profile.pickup,
                 profile.track_travel,
             )
+        if (
+            profile.attack_range not in (0, profile.threat_range)
+            or profile.attack_interval_ms != 250
+        ):
+            context += (profile.attack_range, profile.attack_interval_ms)
         self.path = memory.path.with_suffix(
             "."
             + identity(

@@ -267,6 +267,15 @@ class Mapping:
         )
 
 
+def atom(d, name):
+    # Atom IDs last for the life of the X server. Cache on this connection
+    # only, never cache identity, focus, geometry or visibility.
+    atoms = vars(d).setdefault("_gv_atoms", {})
+    if name not in atoms:
+        atoms[name] = d.intern_atom(name)
+    return atoms[name]
+
+
 def owner(d, w):
     # Prefer the local client PID from the X server. Many games lack _NET_WM_PID.
     if d.has_extension("X-Resource"):
@@ -279,7 +288,7 @@ def owner(d, w):
                     return int(entry.value[0])
         except (error.XError, AttributeError):
             pass
-    p = w.get_full_property(d.intern_atom("_NET_WM_PID"), X.AnyPropertyType)
+    p = w.get_full_property(atom(d, "_NET_WM_PID"), X.AnyPropertyType)
     return int(p.value[0]) if p and len(p.value) else None
 
 
@@ -291,7 +300,7 @@ def inspect_window(d, w):
         if size.width < 240 or size.height < 160:
             return None
         types = w.get_full_property(
-            d.intern_atom("_NET_WM_WINDOW_TYPE"), X.AnyPropertyType
+            atom(d, "_NET_WM_WINDOW_TYPE"), X.AnyPropertyType
         )
         if types and any(
             d.get_atom_name(t).endswith(
@@ -309,7 +318,7 @@ def inspect_window(d, w):
         exe = str((proc / "exe").resolve(strict=True))
         birth = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
         kind = " ".join(w.get_wm_class() or ()) or Path(exe).name
-        prop = w.get_full_property(d.intern_atom("_NET_WM_NAME"), X.AnyPropertyType)
+        prop = w.get_full_property(atom(d, "_NET_WM_NAME"), X.AnyPropertyType)
         name = prop.value if prop else w.get_wm_name()
         if isinstance(name, bytes):
             name = name.decode("utf-8", "replace")
@@ -371,18 +380,18 @@ class GameWindow(Window):
             except error.XError:
                 self.close()
                 raise Stop("Cannot initialize the X11 background capture extension.")
+        # Pin both capture and input connections to the private server.
+        from . import isolated
+        self.private = isolated.active
+        if self.private:
+            try:
+                self.private.check(target)
+                if self.d.get_display_name() != self.private.display:
+                    raise Stop("Private display mismatch")
+            except Exception:
+                self.d.close()
+                raise
         if play:
-            # An isolated process may only attach to the child on its own server.
-            from . import isolated
-            self.private=isolated.active
-            if isolated.active:
-                try:
-                    isolated.active.check(target)
-                    if self.d.get_display_name()!=isolated.active.display:
-                        raise Stop("Private display mismatch")
-                except Exception:
-                    self.close()
-                    raise
             if not self.background and not self.d.has_extension("XTEST"):
                 self.close()
                 raise Stop("XTest is unavailable. Play requires X11 or XWayland.")
@@ -450,14 +459,16 @@ class GameWindow(Window):
         return True
 
     def validate_client(self):
+        if getattr(self, "private", None):
+            self.private.check(self.selected)
         info=inspect_window(self.d,self.client)
         if not self.selected.same_selection(info):
             raise WindowChanged("Selected window unavailable, hidden or changed")
         self.check_visibility()
 
     def check_visibility(self):
-        state=self.client.get_full_property(self.d.intern_atom("_NET_WM_STATE"),X.AnyPropertyType)
-        if state and self.d.intern_atom("_NET_WM_STATE_HIDDEN") in state.value:
+        state=self.client.get_full_property(atom(self.d, "_NET_WM_STATE"),X.AnyPropertyType)
+        if state and atom(self.d, "_NET_WM_STATE_HIDDEN") in state.value:
             raise TransientView("Selected window minimized")
 
     def demonstration(self):
@@ -480,6 +491,8 @@ class GameWindow(Window):
         return frame,held
 
     def send_key(self, key, pressed):
+        if pressed:
+            self.check_lease()
         pipe=getattr(self,"demo_pipe",None)
         if pipe is not None:
             try:
@@ -657,6 +670,7 @@ class GameWindow(Window):
         if button in OFFSETS:
             dx, dy = OFFSETS[button]
             if inside(point.win_x + dx, point.win_y + dy) and self.check():
+                self.check_lease()
                 xtest.fake_input(self.d, X.MotionNotify, 1, x=dx, y=dy)
                 self.d.sync()
                 return
@@ -666,6 +680,7 @@ class GameWindow(Window):
         px, py = round(geom.width * x / 100), round(geom.height * y / 100)
         if not inside(px, py) or not self.check():
             raise Stop("Unsafe pointer position.")
+        self.check_lease()
         self.win.warp_pointer(px, py)
         self.d.sync()
         pos = self.win.query_pointer()
@@ -678,6 +693,7 @@ class GameWindow(Window):
             raise Stop("Could not verify the pointer target.")
         if button=="aim":
             return
+        self.check_lease()
         if hold and button!="click":
             raise Stop("Unsupported sustained pointer button")
         if hold:

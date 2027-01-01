@@ -7,7 +7,11 @@ from .visual_rules import Scene, blobs
 
 NAME = "terraria"
 APPLICATIONS = ("terraria.bin.x86_64", "terraria.exe", "terraria")
-DEFAULTS = {"route": "right", "navigation": "horizontal"}
+# Conservative reach for the short starting weapon. Override for other loadouts.
+DEFAULTS = {"route": "right", "navigation": "horizontal", "attack_range": 6}
+# The final partially filled heart can pulse across the color threshold
+# every ~0.9 s. Require a sustained increase before rearming a loss.
+HEALTH_RISE_SECONDS = 1.05
 
 
 def row_size(points):
@@ -156,7 +160,7 @@ def slope(bgr):
     """Compare light-to-dark surface depth ahead with the supported feet."""
     h, w = bgr.shape[:2]
     g = cv2.cvtColor(
-        bgr[h * 42 // 100 : h * 77 // 100, w * 5 // 16 : w * 11 // 16],
+        bgr[h * 42 // 100 : h * 77 // 100, w // 4 : w * 3 // 4],
         cv2.COLOR_BGR2GRAY,
     )
     # Follow the last lit pixel per column. Tree trunks and night sky
@@ -175,6 +179,31 @@ def slope(bgr):
             and far > near + h * 0.032
             and far > foot + h * 0.071
         ):
+            # Keep the veto for missing floor, gaps and deep falls. A shallow
+            # basin needs a rising bank. A gradual descent instead requires
+            # continuity even between adjacent columns, before smoothing.
+            samples = ray[: 12 * max(1, w // 50)]
+            if len(samples) < 12:
+                return label
+            depths = np.median(samples.reshape(12, -1), axis=1)
+            steps = np.diff(depths)
+            basin = (
+                depths.argmax() < 9 and np.max(depths[-2:]) < depths.max() - h * 0.028
+            )
+            gradual = (
+                np.max(samples) - foot < h * 0.13
+                and np.min(steps) > -h * 0.012
+                and np.max(steps) < h * 0.032
+                and np.max(np.abs(np.diff(samples))) < h * 0.035
+            )
+            if (
+                np.all(samples > 0)
+                and np.max(samples) < len(g) - 2
+                and depths.max() - foot < h * 0.145
+                and np.max(np.abs(steps)) < h * 0.046
+                and (basin or gradual)
+            ):
+                continue
             return label
     return ""
 
@@ -206,6 +235,50 @@ def surface(bgr):
         ):
             return "", d
     return "", ""
+
+
+def night_targets(bgr):
+    """Compact, dim eye and walker candidates in the classic night palette.
+
+    Require two co-located color structures. Darkness or motion on its own
+    cannot authorize a strike. Sizes are relative to the calibrated view.
+    """
+    h, w = bgr.shape[:2]
+    left, top = w // 3, h // 3
+    roi = bgr[top : 2 * h // 3, left : 2 * w // 3]
+    if cv2.mean(roi)[1] > 26:
+        return []
+    b, g, r = cv2.split(roi)
+    # Color A marks a small head / eye. Color B is the neighboring body.
+    eye = cv2.inRange(roi, (15, 15, 15), (26, 26, 26)) & (
+        cv2.absdiff(b, r) <= 1
+    ).astype("uint8")
+    crimson = (cv2.subtract(r, g) > 5) & (cv2.subtract(r, b) > 5) & (r <= 30)
+    hood = cv2.inRange(roi, (2, 4, 6), (2, 4, 6))
+    coat = (g > 7) & (g < 18) & (r >= g) & (r < 19) & (cv2.subtract(g, b) >= 2)
+    candidates = []
+    scale = w / 640
+    for marker, body, offset, support in ((eye, crimson, 0, 22), (hood, coat, 6, 43)):
+        joined = cv2.dilate(marker, np.ones((5, 5), np.uint8))
+        for (x, y, bw, bh, _), _ in blobs(joined, 18, 320):
+            if (
+                max(bw, bh) > 18 * scale
+                or cv2.countNonZero(marker[y : y + bh, x : x + bw]) < 6 * scale**2
+            ):
+                continue
+            u, v = int(x + bw / 2), int(y + bh / 2 + offset * scale)
+            radius = max(4, round(8 * scale))
+            if min(u, v, len(roi) - v, roi.shape[1] - u) < radius:
+                continue
+            area = body[v - radius : v + radius, u - radius : u + radius]
+            if area.sum() < support * scale**2 or area.mean() > 0.60:
+                continue
+            point = ((u + left) * 100 / w, (v + top) * 100 / h)
+            delta = (point[0] - 50) ** 2 + (point[1] - 50) ** 2
+            if delta < 1.4**2:
+                continue
+            candidates.append(point)
+    return candidates
 
 
 def night_flier(bgr):
@@ -391,11 +464,14 @@ def inspect(bgr, cap, previous):
             )
         )
     )
-    enemy = None
+    targets = []
     if world and not inventory:
-        enemy = night_flier(bgr) or slime(bgr)
-        if enemy and trunk(bgr, enemy):
-            enemy = None
+        targets = [p for p in night_targets(bgr) if not trunk(bgr, p)]
+        if not targets:
+            fallback = night_flier(bgr) or slime(bgr)
+            if fallback and not trunk(bgr, fallback):
+                targets.append(fallback)
+        targets.sort(key=lambda p: (p[0] - 50) ** 2 + (p[1] - 50) ** 2)
     return Scene(
         world,
         player,
@@ -405,6 +481,7 @@ def inspect(bgr, cap, previous):
         wall,
         drop,
         motion,
-        enemy,
+        targets[0] if targets else None,
         reason,
+        tuple(targets[1:8]),
     )
