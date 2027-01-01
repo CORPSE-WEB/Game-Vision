@@ -126,7 +126,7 @@ class SelectionTests(unittest.TestCase):
         app.objective = Mock()
         app.video = Mock()
         app.guide_names = {}
-        app.allow_mouse, app.background = Mock(), Mock()
+        app.allow_mouse, app.input_mode = Mock(), Mock()
         app.tell, app.describe = Mock(), Mock()
         app.selected = BROWSER
         with patch.object(ui, "windows", return_value=[replace(BROWSER, title="Another page")]):
@@ -134,4 +134,4 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(app.selected)
         app.allow_mouse.set.assert_called_once_with(False)
         app.video.set.assert_called_once_with("")
-        app.background.set.assert_called_once_with(False)
+        app.input_mode.set.assert_not_called()

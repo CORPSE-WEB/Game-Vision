@@ -1,0 +1,11 @@
+{
+  "navigation": "steer",
+  "controls": {"left": "a", "right": "d", "up": "w"},
+  "anchor": [50, 74],
+  "tolerance": 3,
+  "sensors": {
+    "hud": {"box": [0, 87, 100, 100], "low": [0, 0, 0], "high": [20, 20, 20], "pixels": 320, "mode": "presence"},
+    "field": {"box": [44, 65, 56, 82], "low": [0, 0, 80], "high": [79, 79, 255], "pixels": 2, "mode": "presence"},
+    "path": {"box": [0, 49, 100, 55], "low": [92, 92, 92], "high": [115, 115, 115], "pixels": 8, "mode": "center"}
+  }
+}

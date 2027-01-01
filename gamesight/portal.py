@@ -45,11 +45,12 @@ def stream():
     if len(streams)!=1 or streams[0][1].get("source_type",2)!=2:
         raise RuntimeError("Expected one window")
     fd = cast.OpenPipeWireRemote(session,dbus.Dictionary({},signature="sv")).take()
-    node = int(streams[0][0])
-    pipeline = Gst.parse_launch(f"pipewiresrc fd={fd} path={node} ! videoconvert ! videoscale ! video/x-raw,format=BGR,width=800,height=450 ! appsink name=frames sync=false drop=true max-buffers=1")
-    sink = pipeline.get_by_name("frames")
-    pipeline.set_state(Gst.State.PLAYING)
+    pipeline=None
     try:
+        node = int(streams[0][0])
+        pipeline = Gst.parse_launch(f"pipewiresrc fd={fd} path={node} ! videoconvert ! videoscale ! video/x-raw,format=BGR,width=800,height=450 ! appsink name=frames sync=false drop=true max-buffers=1")
+        sink = pipeline.get_by_name("frames")
+        pipeline.set_state(Gst.State.PLAYING)
         while True:
             sample = sink.emit("try-pull-sample",5*Gst.SECOND)
             if sample is None:
@@ -61,8 +62,11 @@ def stream():
             sys.stdout.buffer.write(packet)
             sys.stdout.buffer.flush()
     finally:
-        pipeline.set_state(Gst.State.NULL)
-        os.close(fd)
+        try:
+            if pipeline is not None:
+                pipeline.set_state(Gst.State.NULL)
+        finally:
+            os.close(fd)
 
 
 def watch(stop,timeline,tell,goal):

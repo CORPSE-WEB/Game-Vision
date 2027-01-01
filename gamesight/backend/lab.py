@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -21,12 +22,18 @@ class Observer:
         self.timeline = timeline
         self.tell = tell
         self.next_at = 0.0
-        self.boxes = []
+        self.interval = 0.10 if game.startswith("yolox:") else 1.5
         self.jobs = queue.Queue(1)
         self.stopped = threading.Event()
         self.process = subprocess.Popen(
             command("vision", "observe", game),
             cwd=ROOT,
+            env=dict(
+                os.environ,
+                OMP_NUM_THREADS="1",
+                OPENBLAS_NUM_THREADS="1",
+                OPENCV_FOR_THREADS_NUM="1",
+            ),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -42,6 +49,8 @@ class Observer:
                     stamp, jpg = self.jobs.get(timeout=0.25)
                 except queue.Empty:
                     continue
+                if self.stopped.is_set() or time.monotonic() - stamp > self.interval:
+                    continue
                 p.stdin.write(base64.b64encode(jpg) + b"\n")
                 p.stdin.flush()
                 for line in p.stdout:
@@ -50,7 +59,10 @@ class Observer:
                         break
                     if line.startswith(b"GV "):
                         boxes = json.loads(line[3:])
-                        if time.monotonic() - stamp < 3 and not self.stopped.is_set():
+                        if (
+                            time.monotonic() - stamp < min(3, 2 * self.interval)
+                            and not self.stopped.is_set()
+                        ):
                             self.timeline.lab_overlay = (stamp, boxes)
                         break
                 else:
@@ -70,17 +82,18 @@ class Observer:
     def hints(self, frame):
         now = time.monotonic()
         if now >= self.next_at and self.thread.is_alive():
-            self.next_at = now + 1.5
+            self.next_at = now + self.interval
             try:
-                self.jobs.put_nowait((frame.start, frame.jpg))
-            except queue.Full:
+                self.jobs.get_nowait()
+            except queue.Empty:
                 pass
+            self.jobs.put_nowait((frame.start, frame.jpg))
         stamp, boxes = getattr(self.timeline, "lab_overlay", (0, []))
         if now - stamp > 2.5 or not boxes:
             return ""
         return " Recent local HUD detections, verify in current frame: " + ", ".join(
             f"{name} near {round(50*(x+u))}%,{round(50*(y+v))}%"
-            for name, x, y, u, v in boxes[:8]
+            for name, x, y, u, v, *_ in boxes[:8]
         )
 
     def close(self):
@@ -92,11 +105,7 @@ class Observer:
 
 
 def open_observer(run):
-    if (
-        not getattr(run, "lab_enabled", False)
-        or run.demo_controller
-        or run.target.browser
-    ):
+    if run.demo_controller or run.target.browser:
         return None
     game = (
         "hollow"
@@ -108,6 +117,8 @@ def open_observer(run):
     if model.is_file() and model.with_suffix(".json").is_file():
         game = "yolox:" + str(model)
         run.tell("Lab · Testing profile YOLOX detector")
+    elif not getattr(run, "lab_enabled", False):
+        return None
     try:
         worker = Observer(game, run.timeline, run.tell)
         run.tell(

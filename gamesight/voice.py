@@ -47,6 +47,7 @@ def microphone(app):
         app.tell("Voice · "+(word or "No command recognized"))
         if word=="stop":
             app.stop_run()
+            app.jobs.cancel_all()
         elif word=="show performance":
             app.performance()
         elif word=="show history":
@@ -55,6 +56,8 @@ def microphone(app):
             speak(app.objective.get())
         elif word=="read answer":
             speak(app.last_answers.get(app.chat_key(),""))
-        elif word and not app.worker:
-            app.page.set(word.split()[-1].title())
+        elif word=="show guide":
+            app.show("Game Library","Guide")
+        elif word=="show chat":
+            app.show("AI Team","Chat")
     poll()

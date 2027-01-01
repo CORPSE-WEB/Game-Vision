@@ -113,6 +113,19 @@ class Memory:
         prediction = self.predict(bgr)
         return prediction[0] if prediction else None
 
+    def recognizes(self, bgr):
+        """Require a textured view near five examples from this exact layout."""
+        if self.count < 5:
+            return False
+        sample = features(bgr)
+        if sample.reshape(-1, 4)[:, 2].std() < 4 and sample[::4].mean() < 8:
+            return False
+        # Avoid promoting a lone ambiguous action vote to a scene match.
+        distances, _ = cv2.batchDistance(
+            sample[None, :], self.x[: self.count], cv2.CV_32S, normType=cv2.NORM_L1, K=5
+        )
+        return bool(distances[0, -1] <= 4 * SIZE)
+
     def nearby(self, bgr):
         """Require repeated close examples before proposing a recovery chord."""
         if self.count < 5:

@@ -1,12 +1,13 @@
 """Sequential, local-only strategy, planning and programming requests."""
 
+from contextlib import contextmanager
 import fcntl
 import json
 import time
 
 from .models import ROOT, client, select
 
-SPECIALISTS = {"navigator":"vision","researcher":"coordinator","trainer":"strategy",
+SPECIALISTS = {"learning":"strategy","navigator":"vision","researcher":"coordinator","trainer":"strategy",
                "critic":"reviewer","performance":"coder"}
 ROLES = {
     "navigator":"Plan movement, waypoints and escape routes based on provided game evidence.",
@@ -14,6 +15,7 @@ ROLES = {
     "trainer":"Analyze progress and setbacks. Recommend a measurable practice drill.",
     "critic":"Review proposed tactics for mistakes and unsupported assumptions.",
     "performance":"Use measured GPU memory, latency and capture rates to identify bottlenecks.",
+    "learning": "Evaluate verified outcomes and compare checkpoints offline. Do not send inputs.",
     "vision": "Explain visible gameplay, HUD, game controls and perception. Never claim to see absent images.",
     "developer": "Explain implementation, installation and integration choices.",
     "reviewer": "Identify risks and propose tests, checks and troubleshooting steps.",
@@ -24,6 +26,16 @@ ROLES = {
 
 
 from .performance import measured
+
+@contextmanager
+def strategy_slot():
+    """Share the coordinator's capacity without queuing outdated route requests."""
+    from . import storage
+    folder=storage.DATA/"agents"
+    folder.mkdir(parents=True,exist_ok=True,mode=0o700)
+    with (folder/"inference.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
 
 @measured("agent")
 def ask(role, prompt, *, brief=False, cancel=None):
@@ -46,6 +58,8 @@ def ask(role, prompt, *, brief=False, cancel=None):
         model = select(ai, SPECIALISTS.get(role,role))
         if cancel is not None and cancel.is_set():
             return ""
+        from .preferences import load
+        limits=load()
         response = measured(role+" model")(ai.chat)(
             model=model,
             messages=[
@@ -53,9 +67,9 @@ def ask(role, prompt, *, brief=False, cancel=None):
                 {"role": "user", "content": prompt},
             ],
             think=False if brief and model.startswith(("deepseek-r1","gemma4")) else None,
-            keep_alive=0,
-            options={"num_ctx": 8192 if brief else 16384,
-                     "num_predict": 850 if brief else 4096, "temperature": 0.2},
+            keep_alive=str(limits["warm"])+"m" if role in ("vision","strategy","learning","trainer") else 0,
+            options={"num_ctx": limits["context"],
+                     "num_predict": min(limits["tokens"],850) if brief else limits["tokens"], "temperature": 0.2},
         )
         if cancel is not None and cancel.is_set():
             return ""

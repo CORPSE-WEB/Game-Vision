@@ -1,6 +1,5 @@
 """Local model data, atomic saves and exclusive game control."""
 
-import fcntl
 import json
 import os
 import tempfile
@@ -35,13 +34,9 @@ def atomic(path, data):
 @contextmanager
 def exclusive():
     DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = (
-        Path(os.getenv("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
-        / "game-vision.lock"
-    )
-    with lock.open("a") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise Stop("A game session is already running.") from exc
-        yield
+    from .runtime_lock import activity_lock, Busy
+    try:
+        with activity_lock():
+            yield
+    except Busy as exc:
+        raise Stop("A game session is already running or local training is active.") from exc

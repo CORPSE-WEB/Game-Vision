@@ -43,7 +43,7 @@ class Lessons:
 
 
 class Outcomes:
-    """Use model-assessed progress in similar scenes. Never promote motion alone."""
+    """Store bounded estimates by objective, layout and visual scene."""
 
     def __init__(self, memory, goal_id):
         self.path = memory.path.with_suffix(".outcomes.json")
@@ -55,7 +55,17 @@ class Outcomes:
             values = json.loads(self.path.read_text())
             if not isinstance(values, dict):
                 raise ValueError("Invalid progress file")
-            self.rows = values
+            # Ignore malformed values from older sessions and keep the table bounded
+            # even when an older installation saved more than the current limit.
+            self.rows = {
+                key: {
+                    move: max(-6, min(6, value))
+                    for move, value in row.items()
+                    if isinstance(move, str) and type(value) is int
+                }
+                for key, row in list(values.items())[-4096:]
+                if isinstance(row, dict)
+            }
 
     def context(self, frame):
         # Quantized visual layout, separate from the higher-resolution lesson vectors.
@@ -75,6 +85,8 @@ class Outcomes:
             -6, min(6, int(row.get(move, 0)) + (1 if outcome == "progress" else -1))
         )
         self.changes += 1
+        while len(self.rows) > 4096:
+            self.rows.pop(next(iter(self.rows)))
 
     def blocked(self, key, action):
         return self.rows.get(key, {}).get(action, 0) <= -2
@@ -94,9 +106,11 @@ class Outcomes:
                 None,
                 (
                     "Previously useful here: " + best + "." if row[best] >= 2 else "",
-                    "Previously blocked here: " + worst + ". Try another approach."
-                    if row[worst] <= -2
-                    else "",
+                    (
+                        "Previously blocked here: " + worst + ". Try another approach."
+                        if row[worst] <= -2
+                        else ""
+                    ),
                 ),
             )
         )
@@ -104,6 +118,7 @@ class Outcomes:
     def save(self):
         if self.changes:
             atomic(self.path, self.rows)
+            self.changes = 0
 
 
 class Stuck:
@@ -134,23 +149,25 @@ class Stuck:
             return "strategy"
         return ""
 
+
 class Demonstration:
     """Stage coarse movement examples until live gameplay has been confirmed."""
+
     def __init__(self):
-        self.rows=deque(maxlen=600)
-        self.lesson=Lessons(self)
-        self.first=self.latest=None
+        self.rows = deque(maxlen=600)
+        self.lesson = Lessons(self)
+        self.first = self.latest = None
 
-    def add(self,descriptor,action,duration):
-        self.rows.append((descriptor,action,duration))
+    def add(self, descriptor, action, duration):
+        self.rows.append((descriptor, action, duration))
 
-    def observe(self,frame,action,now,jpg):
+    def observe(self, frame, action, now, jpg):
         if self.first is None:
-            self.first=jpg
-        self.latest=jpg
-        self.lesson.sample(frame,action,now)
+            self.first = jpg
+        self.latest = jpg
+        self.lesson.sample(frame, action, now)
 
-    def commit(self,memory,now):
+    def commit(self, memory, now):
         self.lesson.finish(now)
         for row in self.rows:
             memory.add(*row)

@@ -9,6 +9,7 @@
 !/Dockerfile
 !/LICENSE
 !/README.md
+!/REALTIME.md
 !/CONTRIBUTING.md
 !/CHANGELOG.md
 !/pyproject.toml
@@ -35,3 +36,16 @@ __pycache__/
 *.sqlite
 *.npz
 *.bundle
+!/verify_endurance.py
+!/GAME_VISION_2_1.md
+!/verify_offline.py
+!/verify_genres.py
+!/UNIVERSAL.md
+!/examples/
+!/examples/*.realtime.json
+!/verify_desktop.py
+!/DESKTOP.md
+!/screenshots/
+!/screenshots/*.png
+!/AGENTS.md
+!/verify_install.py

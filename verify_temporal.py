@@ -14,15 +14,26 @@ from gamesight.backend.vision import beacon_move
 from gamesight.controls import Mapping
 
 
-def collect(path):
+def collect(path, *, live_scale=False):
+    import cv2
+
     rng = np.random.default_rng(11)
     with closing(SDLFixture()) as game:
-        for i in range(30):
+        for i in range(90):
             with closing(Dataset(path, "collect", "fixture")) as db:
                 for n in range(220):
                     if n % 11 == 0:
                         angle = rng.uniform(0, 6.283)
-                        distance = rng.uniform(70, 500)
+                        if live_scale:
+                            # Balance nearby targets and axis-aligned motion. Never
+                            # reuse the test game's target list or validation labels.
+                            distance = rng.uniform(42, 185 if n % 2 else 420)
+                            if rng.random() < 0.50:
+                                angle = np.pi / 2 * rng.integers(0, 4) + rng.uniform(
+                                    -0.42, 0.42
+                                )
+                        else:
+                            distance = rng.uniform(45, 400)
                         goal = rng.uniform([90, 140], [760, 380])
                         game.game.targets = [goal]
                         x, y = goal + [
@@ -30,19 +41,27 @@ def collect(path):
                             np.sin(angle) * distance,
                         ]
                         x, y = np.clip([x, y], [60, 125], [795, 410])
-                        if np.linalg.norm(goal - [x, y]) < 65:
+                        if np.linalg.norm(goal - [x, y]) < (78 if live_scale else 45):
                             x = 700 if goal[0] < 400 else 120
                     game.game.x, game.game.y = x, y
                     frame = game.frame()
                     move, _ = beacon_move(frame, None)
+                    if live_scale:
+                        frame = cv2.resize(
+                            frame, (640, 374), interpolation=cv2.INTER_AREA
+                        )
                     db.add(frame, move.direction + "|none", (n + n // 11 * 8) / 30)
-                    x += np.sign(goal[0] - x) * 1.4
-                    y += np.sign(goal[1] - y) * 1.4
+                    if live_scale:
+                        x += (goal[0] - x) / distance * 2.7
+                        y += (goal[1] - y) / distance * 2.7
+                    else:
+                        x += np.sign(goal[0] - x) * 1.4
+                        y += np.sign(goal[1] - y) * 1.4
     subprocess.run(
         [
             ROOT / "vision/bin/python",
             temporal.__file__,
-            "train",
+            "fixture-train",
             path.with_suffix(".series.db"),
         ],
         check=True,
@@ -100,11 +119,11 @@ if __name__ == "__main__":
         path = Path(tmp) / "demo.npz"
         collect(path)
         trial(None)
-        model = path.with_suffix(".series.gru.npz")
+        model = path.with_suffix(".series.fixture.gru.npz")
         if model.exists():
             trial(Policy(model))
             trial(Policy(model), unrestricted=True)
-        if path.with_suffix(".series.inverse.npz").exists():
+        if path.with_suffix(".series.fixture.inverse.npz").exists():
             import cv2
 
             video = str(Path(tmp) / "offline.avi")
@@ -118,4 +137,4 @@ if __name__ == "__main__":
                         writer.write(game.frame())
                 finally:
                     writer.release()
-            temporal.analyze(path.with_suffix(".series.db"), video)
+            temporal.analyze(path.with_suffix(".series.db"), video, fixture=True)

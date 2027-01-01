@@ -137,17 +137,21 @@ class Runtime(unittest.TestCase):
 
             def review(*args):
                 seen.append(run.timeline.count)
-                if len(seen) > 1:
-                    time.sleep(0.25)
-                    stop.set()
-                return autoplay.Decision("go", "right", "none", "step")
+                stop.wait(2)
+                return "gather"
 
-            with patch.object(autoplay, "decide", review):
-                with self.assertRaises(Stop):
-                    run.drive(None, memory)
-            run.rewards.db.close()
-            self.assertGreaterEqual(len(seen), 2)
-            self.assertGreater(run.timeline.count - seen[1], 5)
+            run.goal="auto"
+            run.practice=True
+            run.end=time.monotonic()+0.7
+            with patch("gamesight.realtime.advise", review):
+                try:
+                    with self.assertRaises(Stop):
+                        run.drive(None, memory)
+                finally:
+                    stop.set()
+                    run.rewards.db.close()
+            self.assertEqual(len(seen),1)
+            self.assertGreater(run.timeline.count - seen[0],5)
             self.assertGreater(len(run.timing.predictions), 10)
             win.set_keys.assert_any_call({"d", "space"})
             self.assertFalse(win.held)

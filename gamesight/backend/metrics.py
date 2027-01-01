@@ -36,7 +36,23 @@ def report(run: Any) -> None:
             "marker_moves": run.marker_moves,
             "terrain_shifts": run.terrain_shifts,
         }
+        if hasattr(run.timeline, "fps"):
+            values["capture_fps"] = float(run.timeline.fps)
         timing = getattr(run, "timing", None)
+        if timing and getattr(timing, "captures", None):
+            values.update(timing.counters())
+            from ..performance import game_rate
+
+            sample = game_rate()
+            if sample:
+                values["game_fps"] = sample[0]
+                if sample[1] is not None:
+                    values["game_fps_loss_percent"] = sample[1]
+        if timing and getattr(timing, "inference", None):
+            values["strategy_samples"] = len(timing.inference)
+            values["strategy_mean_ms"] = (
+                1000 * sum(timing.inference) / len(timing.inference)
+            )
         if timing and timing.rows:
             import numpy as np
 

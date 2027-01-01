@@ -55,7 +55,7 @@ class Timeline:
         start = started if started is not None else time.monotonic()
         h, w = bgr.shape[:2]
         width = min(w, 640)
-        small = cv2.resize(
+        small = bgr if width == w else cv2.resize(
             bgr, (width, round(width * h / w)), interpolation=cv2.INTER_AREA
         )
         ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 78])
@@ -66,7 +66,8 @@ class Timeline:
             (112, 63),
             interpolation=cv2.INTER_AREA,
         )
-        self.detail = detail
+        if detail is not None:
+            self.detail = detail
         # Keep one decoded preview. Replay frames stay compressed.
         self.push(start, jpg.tobytes(), gray, keys,cv2.cvtColor(small,cv2.COLOR_BGR2RGB))
 
@@ -135,6 +136,8 @@ class Stream:
             item = self.timeline.latest()
             if item and item.start >= since:
                 return item
+            if self.done.is_set() or self.stop.is_set():
+                raise RuntimeError("Capture stopped while awaiting a frame")
             self.done.wait(0.005)
 
     def __enter__(self):

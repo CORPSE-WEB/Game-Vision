@@ -64,15 +64,23 @@ class Tests(unittest.TestCase):
         win.focused.return_value = (True, 1)
         win.frame.return_value = np.random.default_rng(5).integers(0,255,(200,300,3),np.uint8)
         win.set_keys.side_effect = lambda keys: self.stop.set()
-        run = self.make_run(background=True)
+        run = self.make_run(background=False)
+        # The generic controller requires a strong local scene match.
+        run.target=replace(TERRARIA,exe="/bin/fixture")
+        run.seconds=3
+        from gamesight.backend.lessons import features
+        memory=LAYOUT.memory(run.target)
+        for _ in range(5):
+            memory.add(features(win.frame.return_value),"right|jump",1)
+        memory.save()
         with patch.object(autoplay, "GameWindow", return_value=win), patch.object(
                 autoplay, "warm", return_value=(Mock(), "test")), patch.object(
                 Memory, "predict", return_value=("right|jump","hold")), patch.object(
                 autoplay, "confirm_demo", return_value=True) as verify, patch.object(
                 autoplay, "decide", side_effect=AssertionError("unexpected full planner")):
             run.run()
-        verify.assert_called_once()
-        win.set_keys.assert_called_once_with({"d"})
+        verify.assert_not_called()
+        win.set_keys.assert_called_once_with({"d", "space"})
         self.assertEqual(run.sent, 1)
 
     def test_learned_step_requires_current_gameplay(self):
@@ -88,9 +96,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(TERRARIA.load(), layout)
         self.assertFalse(self.make_run().mouse)
         self.assertTrue(self.make_run(background=True).background)
-        with self.assertRaises(ValueError):
-            Run(TERRARIA, LAYOUT, "play", "", 1, True, print, self.stop,
-                Timeline(), background=True)
+        denied=Run(TERRARIA, LAYOUT, "play", "", 1, True, self.log.append, self.stop, Timeline(), background=True)
+        with self.assertRaisesRegex(Stop,"window-only"), patch.object(autoplay, "GameWindow") as opened:
+            denied._run()
+        opened.assert_not_called()
 
     def test_detection_by_appid_exe_and_reject_title_spoof(self):
         with patch.object(launcher, "catalog", return_value=[("Terraria", "105600", "Terraria")]):
@@ -139,60 +148,41 @@ class Tests(unittest.TestCase):
                 parse(json.dumps(reply | change), LAYOUT, False)
         self.assertEqual(parse(json.dumps(reply), LAYOUT, False).direction, "right")
 
-    def test_repeated_uncertainty_and_blank_then_multiple_actions(self):
-        run = self.make_run()
-        win = Mock(held=set(), request_help=False)
-        win.set_keys.side_effect = lambda keys: win.held.update(keys)
-        win.release.side_effect = win.held.clear
-        image = np.random.default_rng(1).integers(0, 255, (200, 300, 3), np.uint8)
+    def test_blank_menu_and_unrecognized_generic_never_use_model_permission(self):
+        run=self.make_run()
+        run.target=replace(TERRARIA,exe="/bin/fixture")
+        run.seconds=2
+        win=Mock(held=set(),pressed=False,request_help=False)
+        win.set_keys.side_effect=lambda keys: setattr(win,"held",set(keys))
+        win.release.side_effect=lambda: win.held.clear()
+        image=np.full((200,300,3),120,np.uint8)
+        storage.atomic(run.target.settings.with_suffix(".realtime.json"),dict(
+            colors={"player":[200,40,41],"hud":[10,150,199],"menu":[90,90,200]},route="right"))
         def frame():
-            # The simulated world changes on input, regardless of preview rate.
-            if win.frame.call_count == 1:
+            n=win.frame.call_count
+            if n==1:
                 raise TransientView("blank")
-            return 255-image if win.set_keys.call_count == 1 else image
-
-        win.frame.side_effect = frame
-        actions = iter([GameplayUncertain("menu"), GameplayUncertain("uncertain"),
-                        Decision("world", "right", "none", "tap"),
-                        Decision("world", "left", "none", "tap", outcome="progress",
-                                 reward_event="progress")])
-
-        def response(*args):
-            item = next(actions, None)
-            if item is None:
+            sample=image.copy()
+            if n>=6:
+                sample[80:95,80:95]=[200,40,41]
+                sample[10:25,20:35]=[10,150,199]
+            if 6<=n<10 or n>=22:
+                sample[60:80,230:250]=[90,90,200]
+            if n==32:
                 self.stop.set()
-                raise GameplayUncertain("end of test")
-            if isinstance(item, Exception):
-                raise item
-            return item
-
-        def synchronous(fn, *args):
-            result = autoplay.queue.Queue()
-            try:
-                result.put(fn(*args))
-            except Exception as exc:
-                result.put(exc)
-            return result
-
-        def tick(when):
-            run.held_until = 0
-            run.guard()
-
-        with patch.object(autoplay, "GameWindow", return_value=win), patch.object(
-                autoplay, "warm", return_value=(Mock(), "test")), patch.object(
-                autoplay, "task", synchronous), patch.object(autoplay, "decide", response), patch.object(
-                run, "tick", tick):
+            return sample
+        win.frame.side_effect=frame
+        with patch.object(autoplay,"GameWindow",return_value=win), patch.object(
+                autoplay, "warm") as warm, patch.object(
+                autoplay, "decide",return_value=Decision("world","left","none","tap")) as ai:
             run.run()
-        self.assertEqual([c.args[0] for c in win.set_keys.call_args_list], [{"d"}, {"a"}])
-        self.assertEqual(sum("Input paused" in msg for msg in self.log[:5]), 1)
-        self.assertIn("Gameplay confirmed. Resuming.", self.log)
+        warm.assert_not_called()
+        ai.assert_not_called()
+        self.assertEqual([c.args[0] for c in win.set_keys.call_args_list],[{"d"}])
         self.assertFalse(win.held)
-        self.assertTrue(run.outcomes.path.exists())
-        saved = json.loads(run.outcomes.path.read_text())
-        self.assertEqual(next(iter(saved.values())), {"right|none": 1})
-        with closing(sqlite3.connect(self.root / "rewards.db")) as db:
-            self.assertEqual(db.execute("SELECT action, reward FROM rewards").fetchall(),
-                             [("right|none", 5)])
+        self.assertEqual(run.outcomes.changes,0)
+        with closing(sqlite3.connect(self.root/"rewards.db")) as db:
+            self.assertEqual(db.execute("SELECT action,reward FROM rewards").fetchall(),[])
 
     def test_f8_during_wait_stops_and_releases(self):
         run = self.make_run()
@@ -230,6 +220,7 @@ class Tests(unittest.TestCase):
         win.d.query_keymap.return_value = bytes(32)
         win.d.get_input_focus.return_value.focus = 0
         win.client = Mock(id=TERRARIA.xid)
+        win.client.get_full_property.return_value = None
         win.client.__window__ = lambda *_: TERRARIA.xid
         win.codes = {"F8": 74, "d": 40}
         win.help_code = 0
@@ -380,8 +371,10 @@ class Tests(unittest.TestCase):
         self.assertIsNone(response(scene, moved, "right"))
 
     def test_active_controller_four_hour_virtual_clock(self):
-        # Run the real capture, validation, key scheduling, review, and release
-        # loop. Advance virtual time in tick and supply deterministic decisions.
+        # Drive the real input worker directly with virtual frame timestamps.
+        from gamesight import motion, realtime
+        from gamesight.profiles import View
+        from gamesight.reflex import Intent
         target = replace(TERRARIA, exe="/bin/fixture", kind="Fixture")
         run = Run(target, LAYOUT, "play", "explore", 14400, False, self.log.append,
                   self.stop, Timeline(5))
@@ -415,27 +408,23 @@ class Tests(unittest.TestCase):
         run.win.frame = lambda: image
         decision = Decision("world", "right", "none", "hold")
 
-        def tick(when):
-            if run.win.held:
-                clock.now = run.held_until
-                run.guard()
-            clock.now = when
-            run.guard()
-
-        def inference(*args):
-            clock.now += 2.35
-            return NS(empty=lambda: False, get_nowait=lambda: decision)
-
-        run.tick = tick
-        with patch.object(autoplay, "time", clock), patch.object(
-                autoplay, "task", inference), patch("gamesight.frames.time", clock):
-            try:
-                with self.assertRaisesRegex(Stop, "Session complete"):
-                    run.drive(None, LAYOUT.memory(target))
-            finally:
-                if run.win.held:
-                    run.win.release()
-                run.rewards.db.close()
+        run.history=motion.History()
+        memory=LAYOUT.memory(target)
+        run.outcomes=Outcomes(memory,"session")
+        pipeline=realtime.Pipeline(run,None,memory,"test")
+        intent=Intent(decision,"Route",30,"open")
+        with patch.object(autoplay,"time",clock),patch.object(realtime,"time",clock):
+            with self.assertRaisesRegex(Stop,"Session complete"):
+                while True:
+                    run.guard()
+                    run.timeline.image(image,started=clock.now)
+                    v=pipeline.latest=View(run.timeline.latest(),"test",active=True)
+                    pipeline.execute(v,0,intent,0)
+                    pipeline.sent.get_nowait()
+                    clock.now=run.held_until
+                    run.guard()
+                    pipeline.release()
+                    clock.now+=2.35
         self.assertGreaterEqual(run.sent, 4799)
         self.assertEqual(run.win.releases, run.sent)
         self.assertTrue(all(abs(elapsed - 0.56) < 0.001 for elapsed in run.win.elapsed))
@@ -453,10 +442,21 @@ class Tests(unittest.TestCase):
         pixmap.free.assert_called_once()
         win.win.get_image.assert_not_called()
 
+    def test_capture_worker_does_not_drive_sdl_or_draw(self):
+        from verify_gameplay import SDLFixture
+        with closing(SDLFixture()) as game:
+            expected = game.frame()
+            frames = []
+            with patch.object(game, "check", wraps=game.check) as pump:
+                reader = threading.Thread(target=lambda: frames.append(game.frame()))
+                reader.start()
+                reader.join(timeout=2)
+                self.assertFalse(reader.is_alive())
+                pump.assert_not_called()
+            np.testing.assert_array_equal(frames[0], expected)
+
     def test_beacon_controller_reaches_goal_using_pixels(self):
-        # Supply the same two marker labels at every decision. The production
-        # controller must locate the objects, choose a direction and move the
-        # original game through its keyboard callbacks. No model or desktop.
+        # A local profile and pixels are sufficient. No scripted model response.
         from verify_gameplay import SDLFixture, position
         with closing(SDLFixture()) as game:
             game.request_help = False
@@ -466,16 +466,20 @@ class Tests(unittest.TestCase):
             run.win = game
             run.end = time.monotonic() + 8
 
-            def scripted_labels(*args):
+            storage.atomic(game.target.settings.with_suffix(".realtime.json"),dict(
+                kind="generic",navigation="four_way",
+                colors=dict(player=[255,137,39],resource=[32,189,255])))
+            original=game.check
+            def check():
+                ok=original()
                 if game.game.count:
                     self.stop.set()
-                return Decision("blue and gold", "still", "none", "hold",
-                                player="blue", target="yellow")
-
+                return ok
             try:
-                with patch.object(autoplay, "decide", scripted_labels):
+                with patch.object(game,"check",check), patch.object(autoplay, "decide") as model:
                     with self.assertRaisesRegex(Stop, "Stopped"):
                         run.drive(None, LAYOUT.memory(game.target))
+                    model.assert_not_called()
                 final = position(game.frame())
                 self.assertEqual(game.game.count, 1)
                 self.assertGreater(final[0] - initial[0], 420)

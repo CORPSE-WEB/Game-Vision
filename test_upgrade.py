@@ -35,7 +35,7 @@ class Upgrade(unittest.TestCase):
             self.assertEqual(copied.moves[copied.y[0]],"right|jump")
 
     def test_research_updates_play_without_rebinding(self):
-        state=SimpleNamespace(research_request=("Example",""),live=True,demo_controller=False,
+        state=SimpleNamespace(language_enabled=True,research_request=("Example",""),live=True,demo_controller=False,
             first_person=False,cancel_search=threading.Event(),tell=lambda msg:None)
         with patch.object(research,"study",return_value=dict(goal="Collect gems",skills=["Jump gaps"],frames=9)) as study:
             autoplay.Run.start_study(state)

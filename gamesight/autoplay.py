@@ -1,5 +1,6 @@
-"""A local, game-independent vision/controller loop with one inference in flight."""
+"""Local gameplay with independent input and optional offline model previews."""
 
+import os
 import json
 import sqlite3
 import hashlib
@@ -8,12 +9,13 @@ import re
 import threading
 import time
 from contextlib import closing, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import cv2
 import numpy as np
 
 from .performance import Timing
+from . import devices
 from . import models, storage, tips, tracking, coach
 from .controls import OFFSETS, POINTER, GameWindow, WindowChanged, identity
 from .frames import preview
@@ -32,21 +34,27 @@ class RewardMemory:
     def __init__(self):
         path = storage.DATA / "rewards.db"
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=1)
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS rewards "
             "(game TEXT, scene TEXT, action TEXT, "
             "event TEXT, reward INTEGER)"
         )
         self.db.commit()
+        self.next_commit=0
 
-    def record(self, game, scene, action, event):
-        reward = REWARDS.get(event, 0)
+    def record(self, game, scene, action, event, reward=None):
+        if reward is None:
+            reward = REWARDS.get(event, 0)
         self.db.execute(
             "INSERT INTO rewards VALUES (?, ?, ?, ?, ?)",
             (game, scene, action, event, reward)
         )
-        self.db.commit()
+        if self.db.execute("SELECT last_insert_rowid()").fetchone()[0] % 512==0:
+            self.db.execute("DELETE FROM rewards WHERE rowid <= (SELECT rowid FROM rewards ORDER BY rowid DESC LIMIT 1 OFFSET 100000)")
+        if time.monotonic()>=self.next_commit:
+            self.db.commit()
+            self.next_commit=time.monotonic()+.5
         return reward
 
     def hint(self, game, scene):
@@ -89,9 +97,8 @@ def pop(result):
 
 
 def warm():
-    ai = models.client(60)
+    ai = models.client(10)
     model = models.select(ai, "vision")
-    ai.generate(model=model, keep_alive="15m", options={"num_ctx": 4096})
     return ai, model
 
 
@@ -142,13 +149,14 @@ class Run:
         self.target, self.layout, self.mode = target, layout, mode
         self.goal, self.seconds, self.mouse = goal, seconds, mouse
         self.prompt_goal = self.goal
+        self.input_mode="Background" if background else "Automatic"
         self.background = mode == "play" and background
-        if self.background and mouse:
-            raise ValueError("Background mode supports keyboard controls only.")
+
         self.training = training
         self.beacons = 0
         self.demo_controller = False
         self.coach = None
+        self.journal_pending=False
         self.practice = training
         self.record = self.reflex = False
         self.phase = "Observe the objective and test a safe route."
@@ -169,8 +177,8 @@ class Run:
         self.observer = None
         self.manual_memory = None
         self.learn_manual = True
-        self.manual_ai = None
-        self.manual_model = MODEL
+        self.trial=None
+        self.language_enabled = os.getenv("GV_NO_LANGUAGE_MODELS") != "1"
         self.first_person = target.application.lower() in ("cs2","cs2.exe")
         if self.first_person:
             self.prompt_goal = "Counter-Strike 2 · " + self.goal
@@ -205,11 +213,24 @@ class Run:
         self.anchor = None
         self.timing = timeline.timing = Timing()
         self.track = None
+        self.paused = threading.Event()
+        self.capture_width = 640
         self.capture_fps = 60
         self.capture_cost = .006
         self.next_preview = 0.0
 
     def guard(self):
+        if self.paused.is_set():
+            self.win.release()
+            self.held_until = 0
+            pipeline = getattr(self,"pipeline",None)
+            if pipeline:
+                pipeline.invalid += 1
+            while self.paused.is_set() and time.monotonic()<self.end:
+                if self.stop.wait(.025):
+                    break
+            if pipeline:
+                pipeline.invalid += 1
         if self.stop.is_set():
             if self.win.held or getattr(self.win,"pressed",False) is True:
                 self.win.release()
@@ -252,46 +273,27 @@ class Run:
         self.next_preview=started+max(1/self.capture_fps,elapsed*1.25)
         return frame, self.timeline.latest()
 
-    def animate_hold(self, until):
-        """Refresh during an action, leaving time for the next control deadline."""
-        if not getattr(self,"_managed",False):
-            self.tick(until)
-            return
-        while True:
-            self.guard()
-            now=time.monotonic()
-            deadline=min(until,self.held_until) if self.win.held else until
-            if now>=until:
-                return
-            due=max(now,self.next_preview)
-            if due+self.capture_cost+.002>=deadline:
-                self.tick(deadline)
-                continue
-            if due>now:
-                self.tick(due)
-                continue
-            try:
-                self.capture()
-            except TransientView as exc:
-                self.win.release()
-                self.track=self.last_move=self.last_scene=None
-                self.tell(f"Preview paused · {exc}")
-                self.tick(until)
-                return
-
-    def act(self, d, source):
+    def act(self, d, source, extra=(), *, valid=None):
         self.guard()
+        if valid is not None and not valid():
+            return False
         if d.button in POINTER and not self.mouse:
             raise Stop("Mouse input is disabled.")
         keys = set(self.allowed.moves[d.direction])
         if d.button not in POINTER:
             keys.update(self.allowed.buttons[d.button])
-        label = d.label()
+        for name in extra:
+            if name != "jump" or d.button not in ("attack", "click", "interact"):
+                raise Stop("Unsupported control combination")
+            keys.update(self.allowed.buttons[name])
+        label = " + ".join((d.label(), *extra))
         self.timeline.detail = source + " · " + label + " · " + d.evidence[:65]
         self.previous = label
         self.last_move = (
             self.layout.pack(d.direction, d.button) if keys or d.button in POINTER else None
         )
+        if extra:
+            self.last_move += "+" + "+".join(extra)
         if d.button=="click":
             self.last_move += f"@{d.x//10},{d.y//10}/{d.duration}"
         if self.live:
@@ -299,18 +301,18 @@ class Run:
                 self.win.release_button()
             if self.win.held and not keys:
                 self.win.release()
-            if d.button in POINTER and self.outcomes:
+            if d.button in POINTER and self.outcomes and not getattr(self, "pipeline", None):
                 self.outcomes.moves.add(self.last_move)
-            if d.button in POINTER:
-                if d.button=="click" and d.duration=="hold":
-                    self.held_until=time.monotonic()+HOLD[d.duration]
-                    self.win.pointer(d.button,d.x,d.y,hold=True)
-                else:
-                    self.win.pointer(d.button, d.x, d.y)
-            if keys:
-                self.guard()
+            if keys or d.button in POINTER:
                 self.held_until = time.monotonic() + HOLD[d.duration]
-                self.win.set_keys(keys)
+                watch = getattr(self.win, "watch", None)
+                if watch and isinstance(getattr(self.win,"codes",None),dict):
+                    watch.arm(self.held_until,[self.win.codes[k] for k in keys | self.win.held],d.button=="click")
+            if keys or d.button in POINTER:
+                held_click=d.button=="click" and bool(d.duration=="hold" or getattr(self,"pipeline",None))
+                if held_click:
+                    self.held_until=time.monotonic()+HOLD[d.duration]
+                devices.send(self.win,devices.Action(tuple(keys),d.button if d.button in POINTER else "",d.x,d.y),hold=held_click)
             if keys or d.button in POINTER:
                 self.sent += 1
                 watch=getattr(self.win,"watch",None)
@@ -355,7 +357,11 @@ class Run:
                         if old_pointer and pointer:
                             sample.update(dx=pointer[0]-old_pointer[0],dy=pointer[1]-old_pointer[1],
                                           button_changes=pointer[4]^old_pointer[4])
-                        series.add(frame,current,now,pointer,sample)
+                        label=current
+                        if pointer and pointer[4]&1 and current.endswith("|none"):
+                            # Store attack intent, never absolute human click coordinates.
+                            label=current.split("|")[0]+"|aim_attack"
+                        series.add(frame,label,now,pointer,sample)
                         series.last_input=(held,pointer)
                     count = f"{memory.seen - initial + len(samples.samples)} examples"
                 else:
@@ -381,11 +387,11 @@ class Run:
             if teach and memory.seen > initial:
                 memory.save()
                 self.tell(
-                    f"Learned {memory.seen - initial} examples · {memory.count} saved for this layout."
+                    f"Recorded {memory.seen - initial} examples · {memory.count} saved for this layout."
                 )
 
     def lookup(self, topic, manual=False):
-        if not self.game or self.searching is not None:
+        if not self.language_enabled or not self.game or self.searching is not None:
             return
         now = time.monotonic()
         if now < self.cooldown and not manual:
@@ -400,7 +406,7 @@ class Run:
 
     def start_study(self):
         from . import research
-        if self.research_request and self.live and not self.demo_controller:
+        if self.language_enabled and self.research_request and self.live and not self.demo_controller:
             name, video = self.research_request
             self.tell(f"Live research · {name} · checking controls and expert videos")
             def study():
@@ -536,32 +542,42 @@ class Run:
                     self.tell("Loaded local game strategy.")
         except (OSError, ValueError, TypeError):
             self.tell("No compatible strategy loaded.")
-        if self.game:
+        if self.live and not self.language_enabled:
+            self.tell("Language models disabled · local gameplay only")
+        if self.game and self.language_enabled:
             self.tell(f"Local DeepSeek tips · {self.game} · F7 requests a tip")
 
+        if self.live and not self.mouse and "attack" not in self.allowed.buttons and not self.demo_controller:
+            self.tell("Mouse disabled · no mapped attack · avoidance only. Enable mouse in Play for aimed combat.")
         self.manual_memory=memory
-        self.manual_ai=ai
-        self.manual_model=model
         from .backend.lab import open_observer
         self.observer=open_observer(self)
         if self.temporal_enabled and not self.background and not self.first_person and not self.demo_controller:
             from .temporal import Policy
             try:
-                self.fast=Policy(memory.path.with_suffix(".series.gru.npz"))
+                from .checkpoints import Trial
+                path=memory.path.with_suffix(".series.gru.npz")
+                fast=Policy(path)
+                if fast.fixture:
+                    raise ValueError("Simulation checkpoint cannot drive live input")
+                self.trial=Trial(path,self.goal)
+                self.fast=fast
+                self.timing.policy="GRU"
                 self.tell("GRU loaded · validated foreground chords")
-            except (OSError,KeyError,ValueError) as exc:
-                self.tell(f"GRU unavailable · {exc}")
+            except Exception as exc:
+                self.timing.policy="Local rules"
+                self.tell(f"GRU unavailable · {type(exc).__name__} · using local visual rules")
         from . import motion
         self.history=motion.History()
         self.timeline.motion=self.history
-        self.start_study()
         self.inference = None
         try:
             while True:
                 try:
-                    if (self.live and not (self.background or self.first_person or self.demo_controller or self.target.browser)
-                            and (memory.count>=5 or self.fast is not None)):
-                        return motion.play(self,ai,memory,model)
+                    if self.live and not self.demo_controller:
+                        from .realtime import Pipeline
+                        self.pipeline = Pipeline(self, ai, memory, model)
+                        return self.pipeline.play()
                     return self._play_steps(ai,memory,model)
                 except ManualInput as cause:
                     self.history.progress(time.monotonic())
@@ -579,6 +595,9 @@ class Run:
         self.previous = "none"
         self.last_observation = ""
         self.unresponsive = self.wait_count = 0
+        self.timeline.detail = "Focus lost" if isinstance(cause,FocusAway) else "Manual control"
+        self.timing.note(self.timeline.detail)
+        self.timing.confidence=None
         self.tell("Waiting for game focus · Session still running." if isinstance(cause,FocusAway)
                   else "Manual control · AI resumes after key release.")
         since = None
@@ -586,31 +605,22 @@ class Run:
         from .temporal import Dataset, features
         sequence=deque(maxlen=600)
         samples=Demonstration()
+        detector=None
+        if self.live and not self.demo_controller and getattr(self, "pipeline", None):
+            from .profiles import Detector
+            profile=self.pipeline.profile
+            detector=Detector(profile,self.target.slug)
         next_sample=0.0
-        review=None
         blocked=False
         while True:
             try:
                 self.guard()
                 if since is None:
                     since = time.monotonic()
-                if time.monotonic()-since >= .25 and (
-                        self.inference is None or not self.inference.empty()):
+                if time.monotonic()-since >= .25:
                     self.inference = None
                     if samples.first is not None and not blocked:
-                        if not self.demo_controller and self.manual_ai is not None and review is None:
-                            self.tell("Checking the demonstration for active gameplay…")
-                            review=task(confirm_demo,self.manual_ai,self.manual_model,samples.first,samples.latest,self.first_person)
-                            continue
-                        if review is not None and review.empty():
-                            self.stop.wait(.03)
-                            continue
-                        verified=self.demo_controller
-                        if review is not None:
-                            try:
-                                verified=pop(review)
-                            except Exception as exc:
-                                self.tell("Could not verify demonstration · "+str(exc)[:100])
+                        verified=self.demo_controller or bool(detector and detector.stable >= 2)
                         if verified:
                             count=samples.commit(self.manual_memory,time.monotonic())
                             if sequence and hasattr(self.manual_memory,"path"):
@@ -619,19 +629,19 @@ class Run:
                                         series.append(vec,label,t,result={"correcting":prior_action})
                             if count and prior_action and prior_action != samples.rows[0][1]:
                                 self.tell(f"Takeover · AI {prior_action} · demonstrated {samples.rows[0][1]}")
-                            self.tell(f"Learned {count} manual examples · {self.manual_memory.count} available")
+                            self.tell(f"Recorded {count} manual examples · {self.manual_memory.count} available")
                         else:
                             self.tell("Skipped demonstration · gameplay was not confirmed.")
-                    self.tell("AI resumed · Checking the current view.")
+                    self.timeline.detail = "Reacquiring local scene"
+                    self.last_pause=""
+                    self.tell("Control returned · validating fresh gameplay cues")
                     return
             except FocusAway:
                 since=None
                 blocked=True
+                if detector:
+                    detector.reset()
             except ManualInput:
-                if review is not None:
-                    # Keep the samples and review the extended demonstration on release.
-                    self.inference=review
-                    review=None
                 since=None
                 now=time.monotonic()
                 if self.live and self.learn_manual and self.manual_memory is not None and now>=next_sample:
@@ -651,8 +661,21 @@ class Run:
                             if samples.first is None:
                                 self.tell("Watching manual gameplay · Learning mapped keys and timing")
                             self.timeline.image(frame,"Manual demonstration · "+action,held)
+                            if detector:
+                                familiar = (
+                                    not (self.target.browser or self.first_person)
+                                    and detector.profile.kind == "generic"
+                                    and not detector.profile.calibrated
+                                    and self.manual_memory.recognizes(frame)
+                                )
+                                view=detector.inspect(frame,self.timeline.latest(),"manual",familiar=familiar)
+                                if view.unsafe:
+                                    blocked=True
+                                    continue
+                                if not view.active:
+                                    continue
                             samples.observe(frame,action,now,self.timeline.latest().jpg)
-                            sequence.append((now,features(frame),action))
+                            sequence.append((now,features(frame,True),action))
                     except (ManualInput,TransientView,GameplayUncertain):
                         samples.lesson.finish(now)
             if since is not None:
@@ -660,6 +683,8 @@ class Run:
             self.stop.wait(.015)
 
     def _review_frame(self, ai, memory, model, frame, capture, before, key):
+        if self.live:
+            raise Stop("Model reviews are available only in Preview.")
         example = memory.predict(frame)
         if example and example[0] not in self.allowed.actions:
             example = None
@@ -846,6 +871,8 @@ class Run:
         return None
 
     def _play_steps(self,ai,memory,model):
+        if self.live and not self.demo_controller:
+            raise Stop("Live gameplay requires the local controller.")
         demo_previous = None
         before = None
         reflex_until = 0
@@ -970,15 +997,8 @@ class Run:
                     self.finish_reason=str(exc)
                     raise
                 finally:
-                    if self.coach:
-                        self.coach.save(self,self.finish_reason or "Interrupted")
-                        self.coach=None
-                    # Persist before unlocking, including F8, errors and window loss.
-                    if self.rewards:
-                        self.rewards.db.close()
-                    if self.live and self.outcomes and self.outcomes.changes:
-                        self.outcomes.save()
-                        self.tell(f"Saved {self.outcomes.changes} progress estimates.")
+                    if not self.journal_pending:
+                        self.persist()
         except Stop as exc:
             self.lost_window = isinstance(exc, WindowChanged)
             self.finish_reason = str(exc)
@@ -998,6 +1018,36 @@ class Run:
                       f"{self.sent} input attempts · {self.marker_moves} matching marker moves · "
                       f"{self.terrain_shifts} matching terrain shifts · estimated reward {self.reward_total}")
 
+
+    def persist(self):
+        """Finish local writes only after the journal releases its handles."""
+        if self.coach:
+            try:
+                self.coach.save(self,self.finish_reason or "Interrupted")
+            except (OSError, sqlite3.Error) as exc:
+                self.tell("Session log unavailable · "+type(exc).__name__)
+            finally:
+                self.coach.db.close()
+                self.coach=None
+        # Persist before unlocking, including F8, errors and window loss.
+        if self.rewards:
+            try:
+                self.rewards.db.commit()
+            except sqlite3.Error as exc:
+                self.tell("Rewards unavailable · "+type(exc).__name__)
+            finally:
+                self.rewards.db.close()
+        if self.trial:
+            try:
+                if self.trial.finish():
+                    self.tell("Sustained GRU regression · reverted to previous policy or local rules")
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                self.tell("Checkpoint retained · "+type(exc).__name__)
+        if self.live and self.outcomes and self.outcomes.changes:
+            changes=self.outcomes.changes
+            self.outcomes.save()
+            self.tell(f"Saved {changes} progress estimates.")
+
     def test_step(self):
         keys = self.allowed.moves.get("right")
         if not keys:
@@ -1011,9 +1061,9 @@ class Run:
             self.tick(time.monotonic() + .5)
             self.guard()
             self.held_until = time.monotonic() + HOLD["step"]
-            self.win.set_keys(set(keys))
             if getattr(self.win,"watch",None) and isinstance(self.win.codes,dict):
                 self.win.watch.arm(self.held_until,[self.win.codes[k] for k in keys],False)
+            devices.send(self.win,devices.Action(tuple(keys)))
             self.sent += 1
             self.tick(self.held_until)
         except ManualInput:
@@ -1023,11 +1073,28 @@ class Run:
         self.tell(f"Sent {keys[0]} for one step. If nothing moved, check the game's right key and focus.")
 
     def _run(self):
+        from . import isolated
+        paired=bool(self.demo_controller and getattr(self,"demo_pipe",None))
+        selected=devices.resolve(self.input_mode,self.target,paired,not self.live)
+        if self.live and selected=="Observe Only":
+            raise Stop("Observe Only cannot start a control session")
+        self.background=selected=="Background"
+        self.timing.backend=devices.describe(selected)
+        self.tell(self.timing.backend)
+        if not self.demo_controller:
+            self.layout=self.layout.configured(self.target)
+            self.allowed=self.allowed.configured(self.target)
         with closing(GameWindow(self.target, self.allowed, self.live,
                                 foreground=not self.background)) as win:
             self.win = win
+            win.timing=self.timing
+            if self.background:
+                win.demo_pipe=self.demo_pipe
+                os.set_blocking(win.demo_pipe.fileno(),False)
+            if self.live and isolated.active:
+                isolated.active.focus(win)
             win.require_focus = not self.demo_controller
-            if self.live and not self.background and not self.demo_controller and hasattr(win,"enable_watch"):
+            if self.live and not self.background and hasattr(win,"enable_watch"):
                 win.enable_watch(self.stop)
             if self.mode == "step":
                 return self.test_step()
@@ -1041,7 +1108,9 @@ class Run:
                 self.prompt_goal="Counter-Strike 2 · "+self.goal
                 self.tell("CS2 · Use Practice with bots. Spawn as a player, close menus and focus the game for keyboard input.")
             if self.background:
-                self.tell("Window-only keyboard · F8 stops." if self.demo_controller else "Focus the selected game. Input pauses on focus loss.")
+                self.tell("Paired game connection · F8 stops.")
+            elif isolated.active:
+                self.tell("Private display · Emergency stop in Game Vision or F8 in the game.")
             else:
                 self.tell(f"Focus {self.target.title[:60]}. F8 stops.")
             until = time.monotonic() + 60
@@ -1062,7 +1131,7 @@ class Run:
                 if self.demo_controller:
                     if self.allowed.keys[:4] not in (("a","d","w","s"),("Left","Right","Up","Down")):
                         raise Stop("Choose WASD or Arrows for Beacon Run.")
-                    win.demo_direct = self.live
+                    win.demo_direct = self.live and self.background
                     win.demo_pipe = getattr(self,"demo_pipe",None)
                     self.tell("Beacon Run · Tracking blue player and gold beacon locally.")
                     if win.demo_direct:
@@ -1071,6 +1140,10 @@ class Run:
                     self.timeline.deadline = self.end
                     self.drive(None,memory)
                     return
+                if self.live:
+                    self.end = time.monotonic() + self.seconds
+                    self.timeline.deadline = self.end
+                    return self.drive(None, memory, None)
                 for attempt in range(3):
                     ready = task(warm)
                     while ready.empty():

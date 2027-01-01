@@ -39,5 +39,12 @@ desktop-file-validate "$HOME/.local/share/applications/local-game-vision.desktop
     "$python" -B -c 'import gamesight.autoplay, gamesight.continuous, gamesight.ui, gamesight.development'
     "$python" -B game_vision.py --help >/dev/null
 )
-"$python" -B -m gamesight.backend.maintenance
+if [[ "${GV_KEEP_BACKUPS:-0}" != 1 ]]; then
+    "$python" -B -m gamesight.backend.maintenance
+fi
+"$python" -B verify_install.py
+if git diff --quiet HEAD -- agent.py gamesight && [[ -z "$(git ls-files --others --exclude-standard gamesight)" ]]; then
+    git rev-parse HEAD > "$HOME/local-ai-agent/.game-vision-version.tmp"
+    mv -f "$HOME/local-ai-agent/.game-vision-version.tmp" "$HOME/local-ai-agent/.game-vision-version"
+fi
 printf '%s\n' 'Upgrade and data checks finished. Reopen Game Vision from Applications.'

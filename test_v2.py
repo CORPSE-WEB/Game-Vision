@@ -73,6 +73,8 @@ class Control(unittest.TestCase):
     def test_wait_beats_demonstration(self):
         r = self.r
         r.fast = None
+        r.live = False
+        r.mode = "preview"
         r.capture = Mock(return_value=(None, self.r.reference))
         r._review_frame = Mock(
             return_value=(

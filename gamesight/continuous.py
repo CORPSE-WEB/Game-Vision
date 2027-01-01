@@ -7,8 +7,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import models, research
-from .autoplay import Run, pop, task
+from . import research
+from .autoplay import Run
 from .controls import Mapping
 from .emergency import monitor
 from .frames import Timeline
@@ -144,12 +144,6 @@ def main():
         with exclusive(), monitor(stop, tell):
             configuration()
             require_offline()
-            ready = task(models.select, models.client(10), "vision")
-            while ready.empty():
-                if stop.wait(0.05):
-                    return 0
-            model = pop(ready)
-            tell(f"Local vision model ready · {model}")
             tell("Training starts in offline single-player worlds only. F8 stops the cycle.")
             rotate(stop)
     except (Stop, OSError, ValueError, RuntimeError) as exc:

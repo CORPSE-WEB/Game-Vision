@@ -5,6 +5,7 @@ Default uses the actual Tk game and X11 driver. --headless runs the same game
 callbacks with a software canvas and SDL's event queue. It cannot test X11.
 """
 
+import os
 import argparse
 import ctypes
 import json
@@ -86,6 +87,8 @@ class SDLFixture:
         self.sdl = ctypes.CDLL("libSDL2-2.0.so.0")
         if self.sdl.SDL_Init(0x4000):  # SDL_INIT_EVENTS
             raise RuntimeError("SDL2 event support unavailable.")
+        self.owner = threading.get_ident()
+        self.drawing = threading.Lock()
         self.callbacks = {}
         self.held = set()
         root = SimpleNamespace(title=lambda *_: None, resizable=lambda *_: None,
@@ -102,7 +105,8 @@ class SDLFixture:
             if buf[0] in (0x300, 0x301):
                 callback = "<KeyPress>" if buf[0] == 0x300 else "<KeyRelease>"
                 self.callbacks[callback](SimpleNamespace(keysym=chr(buf[5])))
-        self.game.screen.next()
+        with self.drawing:
+            self.game.screen.next()
         return True
 
     def set_keys(self, keys):
@@ -116,8 +120,13 @@ class SDLFixture:
         self.check()
 
     def frame(self):
-        self.check()
-        return cv2.cvtColor(np.asarray(self.game.screen.image), cv2.COLOR_RGB2BGR)
+        # Only the event owner advances the simulation. The asynchronous
+        # camera copies a completed draw and never polls SDL or mutates PIL.
+        if threading.get_ident() == self.owner:
+            self.check()
+        with self.drawing:
+            rgb = np.asarray(self.game.screen.image)
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
     def release(self):
         self.set_keys(set())
@@ -162,9 +171,39 @@ def measure(window, target, stop, route, output):
     print(json.dumps(dict(route=route, player_pixels=results), indent=2))
 
 
+def check_private_devices(process, target, pump):
+    """Verify displacement inside the cooperative child, with no desktop injection."""
+    from gamesight.devices import Action, send
+
+    assert process.pid == target.pid and process.poll() is None
+    with closing(GameWindow(target, Mapping.preset("WASD"), True, foreground=False)) as win:
+        win.demo_direct = True
+        win.demo_pipe = process.stdin
+        os.set_blocking(process.stdin.fileno(), False)
+        for action, dx, dy in (
+            (Action(keys=("d","w")),1,-1),
+            (Action(buttons=("down",)),0,1),
+            (Action(sticks=(.8,0,.5,0),triggers=(0,1)),1,0),
+            (Action(pointer="click",x=12,y=53),-1,0),
+            (Action(keys=("a",), pointer="aim", x=30,y=40,sticks=(0, .75,0, .5),triggers=(.25,0)),-1,1),
+        ):
+            old=position(win.frame())
+            send(win,action)
+            pump(.19)
+            win.release()
+            pump(.07)
+            new=position(win.frame())
+            delta=new-old
+            assert (not dx or delta[0]*dx>7) and (not dy or delta[1]*dy>7), (action,delta)
+            pump(.11)
+            assert np.linalg.norm(position(win.frame())-new)<3,action
+            assert not win.held and not getattr(win,"auxiliary",False)
+            print("Private delivery",action.keys,action.buttons,action.pointer,action.sticks,action.triggers,"pixels",delta.round(1),flush=True)
+
+
 def desktop(stop, route, output):
     with exclusive(), monitor(stop, print):
-        process = subprocess.Popen([sys.executable, str(Path(demo.__file__).resolve())])
+        process = subprocess.Popen([sys.executable, "-m", "gamesight.demo", "--control-pipe"], stdin=subprocess.PIPE,bufsize=0,cwd=Path(__file__).resolve().parent)
         try:
             deadline = time.monotonic() + 35
             print(f"Beacon Run · keep the demo {'unfocused' if route == 'background' else 'focused'}.")
@@ -176,6 +215,10 @@ def desktop(stop, route, output):
                 if target:
                     with closing(GameWindow(target, Mapping.preset("WASD"), True,
                                             foreground=route != "background")) as win:
+                        if route=="background":
+                            win.demo_direct=True
+                            win.demo_pipe=process.stdin
+                            os.set_blocking(process.stdin.fileno(),False)
                         if bool(win.focused()[0]) == (route == "foreground"):
                             measure(win, target, stop, route, output)
                             return

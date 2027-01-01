@@ -8,7 +8,7 @@ import re
 import string
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from Xlib import X, display, error
@@ -17,7 +17,7 @@ from Xlib.protocol import event
 
 from . import storage
 from .backend.lessons import Memory
-from .observe import FocusAway, ManualInput, Stop, Window
+from .observe import FocusAway, ManualInput, Stop, Window, TransientView
 from .storage import atomic
 
 # Match executable names as well as WM_CLASS. Browser app windows may
@@ -135,6 +135,24 @@ class Mapping:
     keys: tuple
     labels: tuple
     profile: str = ""
+    bindings: tuple = ()
+    combos: tuple = ()
+
+    def configured(self, target):
+        from .profiles import Profile
+        return self.with_rules(Profile.load(target))
+
+    def with_rules(self,rules):
+        if rules.controls:
+            # A complete whitelist. Unspecified actions, including defaults from the
+            # UI preset, are unavailable in both Teach and Play.
+            keys = dict(rules.controls)
+            actions = tuple((k,v) for k,v in rules.controls if k not in SLOTS)
+            return Mapping(tuple(keys.get(d,"") for d in SLOTS)+("",)*4,
+                           ("",)*4, self.profile, actions+rules.bindings, rules.combos)
+        if not rules.bindings and not rules.combos:
+            return self
+        return replace(self,bindings=rules.bindings,combos=rules.combos)
 
     @classmethod
     def preset(cls, name):
@@ -143,6 +161,8 @@ class Mapping:
     def __post_init__(self):
         if len(self.keys) != 8 or any(key not in KEYS for key in self.keys):
             raise ValueError("Pick keys from the list.")
+        if any(k not in KEYS or not k for _,k in self.bindings):
+            raise ValueError("Choose a supported action key")
         if len(set(self.bound)) != len(self.bound):
             raise ValueError("Each key can have only one function.")
         if len(self.labels) != 4 or any(
@@ -156,6 +176,11 @@ class Mapping:
             for key, label in zip(self.keys[4:], self.labels)
             if key
         ]
+        active.extend(name for name,_ in self.bindings)
+        if any(any(name not in active for name in row) for row in self.combos):
+            raise ValueError("Combination requires mapped actions")
+        if len(self.actions)>255:
+            raise ValueError("Too many configured actions")
         if len(set(active)) != len(active) or any(
             not name or name in (*POINTER, "none", "wait") for name in active
         ):
@@ -173,7 +198,7 @@ class Mapping:
 
     @property
     def bound(self):
-        return tuple(key for key in self.keys if key)
+        return tuple(key for key in self.keys if key)+tuple(key for _,key in self.bindings)
 
     @property
     def moves(self):
@@ -185,9 +210,10 @@ class Mapping:
 
     @property
     def buttons(self):
-        return {"none": ()} | {
+        base={"none": ()} | {
             label: (key,) for label, key in zip(self.labels, self.keys[4:]) if key
-        }
+        } | {name:(key,) for name,key in self.bindings}
+        return base | {"+".join(row):tuple(base[name][0] for name in row) for row in self.combos}
 
     @property
     def actions(self):
@@ -208,13 +234,19 @@ class Mapping:
         )
 
     def memory(self, target):
+        if not self.bindings and not self.combos and hasattr(target,"settings") and target.settings.with_suffix(".realtime.json").is_file():
+            configured=self.configured(target)
+            if configured!=self:
+                return configured.memory(target)
         stamp = identity(target.slug, self.profile, self.keys, self.labels)
+        if self.bindings or self.combos:
+            stamp=identity(stamp,self.bindings,self.combos)
         memory = Memory(
             stamp, directory=storage.DATA / "games", moves=tuple(self.actions)
         )
         # Copy only equivalent movement lessons into a new verified profile.
         base = Mapping.preset("WASD")
-        if (not memory.path.exists() and not self.profile and self != base
+        if (not memory.path.exists() and not self.bindings and not self.combos and not self.profile and self != base
                 and self.keys[:5] == base.keys[:5] and self.labels[0] == "jump"):
             old = base.memory(target)
             for i in range(old.count):
@@ -340,18 +372,42 @@ class GameWindow(Window):
                 self.close()
                 raise Stop("Cannot initialize the X11 background capture extension.")
         if play:
+            # An isolated process may only attach to the child on its own server.
+            from . import isolated
+            self.private=isolated.active
+            if isolated.active:
+                try:
+                    isolated.active.check(target)
+                    if self.d.get_display_name()!=isolated.active.display:
+                        raise Stop("Private display mismatch")
+                except Exception:
+                    self.close()
+                    raise
             if not self.background and not self.d.has_extension("XTEST"):
                 self.close()
                 raise Stop("XTest is unavailable. Play requires X11 or XWayland.")
             self.read_only = False
             self.move_keys = ()
         self.permitted = {frozenset(keys) for keys in layout.actions.values()}
+        if not self.background:
+            for button in ("attack", "interact"):
+                if "jump" in layout.buttons and button in layout.buttons:
+                    self.permitted.update(
+                        frozenset((*keys,*layout.buttons["jump"],*layout.buttons[button]))
+                        for keys in layout.moves.values())
         self.client = self.d.create_resource_object("window", target.xid)
         if not target.same_selection(inspect_window(self.d, self.client)):
             self.close()
             raise WindowChanged("Game window changed. Refresh and select it again.")
 
     def check(self):
+        if getattr(self,"private",None):
+            self.private.check(self.selected)
+        if getattr(self,"watch",None):
+            self.watch.check()
+        if getattr(self,"pressed",False) and not self.pointer_over_game():
+            self.release()
+            raise FocusAway()
         if not self.background:
             try:
                 return super().check()
@@ -367,6 +423,7 @@ class GameWindow(Window):
 
         if not self.selected.same_selection(info):
             raise Stop("Browser title changed. Select the window again.")
+        self.check_visibility()
 
         keys = self.d.query_keymap()
         code = self.codes["F8"]
@@ -392,6 +449,17 @@ class GameWindow(Window):
         self.pid = self.selected.pid
         return True
 
+    def validate_client(self):
+        info=inspect_window(self.d,self.client)
+        if not self.selected.same_selection(info):
+            raise WindowChanged("Selected window unavailable, hidden or changed")
+        self.check_visibility()
+
+    def check_visibility(self):
+        state=self.client.get_full_property(self.d.intern_atom("_NET_WM_STATE"),X.AnyPropertyType)
+        if state and self.d.intern_atom("_NET_WM_STATE_HIDDEN") in state.value:
+            raise TransientView("Selected window minimized")
+
     def demonstration(self):
         """Only observe mapped keys in the verified foreground game after AI release."""
         def validate():
@@ -415,7 +483,10 @@ class GameWindow(Window):
         pipe=getattr(self,"demo_pipe",None)
         if pipe is not None:
             try:
-                pipe.write((("+" if pressed else "-")+key+"\n").encode("ascii"))
+                packet=(("+" if pressed else "-")+key+"\n").encode("ascii")
+                if pipe.write(packet)!=len(packet):
+                    raise WindowChanged("Demo input pipe full.")
+                self.delivered("packet")
             except (OSError,ValueError) as exc:
                 raise WindowChanged("Demo control connection closed.") from exc
             return
@@ -441,6 +512,7 @@ class GameWindow(Window):
         self.d.sync()
         if failed.get_error():
             raise Stop("The selected window rejected the keyboard event.")
+        self.delivered("press" if pressed else "release")
 
     def pointer_sample(self):
         if not self.read_only or not self.check() or not self.pointer_over_game():
@@ -452,8 +524,8 @@ class GameWindow(Window):
         return (pos.win_x,pos.win_y,geom.width,geom.height,(pos.mask>>8)&7)
 
     def enable_watch(self, stop):
-        from .watch import Watch
-        self.watch=Watch(stop)
+        from .watch import CrashGuard
+        self.watch=CrashGuard()
 
     def close(self):
         try:
@@ -470,11 +542,16 @@ class GameWindow(Window):
 
     def release(self):
         watch=getattr(self,"watch",None)
-        if watch:
-            watch.cancel()
+        from .devices import release_auxiliary
+        release_auxiliary(self)
         self.release_button()
         if not self.direct:
-            return super().release()
+            super().release()
+            if watch:
+                watch.cancel()
+            return
+        if watch:
+            watch.cancel()
 
         same = self.selected.same(inspect_window(self.d, self.client))
         for key in list(self.held):
@@ -517,31 +594,9 @@ class GameWindow(Window):
             raise Stop("Unknown action.")
 
         self.check()
-        # Use XTEST only while the selected client has verified focus.
-        # Never redirect XTEST to another application to simulate background input.
-        if not self.held:
-            self.direct = not (self.d.has_extension("XTEST") and self.focused()[0])
-        if not self.direct:
-            keymap = self.d.query_keymap()
-            for name, code in self.codes.items():
-                if code and name not in self.held and keymap[code // 8] & (1 << (code % 8)):
-                    if name=="F8":
-                        raise Stop("Stopped by F8.")
-                    raise ManualInput()
-            for key in self.held - keys:
-                xtest.fake_input(self.d, X.KeyRelease, self.codes[key])
-                self.held.discard(key)
-            for key in keys - self.held:
-                self.check()
-                if not self.focused()[0]:
-                    self.release()
-                    return
-                self.held.add(key)
-                xtest.fake_input(self.d, X.KeyPress, self.codes[key])
-                self.d.sync()
-            self.d.sync()
-            return
-
+        # Background delivery is always addressed to the original client.
+        # Changing focus must never change the input transport.
+        self.direct = True
         for key in self.held - keys:
             self.send_key(key, False)
             self.held.discard(key)
@@ -583,7 +638,8 @@ class GameWindow(Window):
     def pointer(self, button, x, y, hold=False):
         if self.background:
             raise Stop("Background mouse input is disabled.")
-        if self.read_only or button not in POINTER or not self.check():
+        codes={"click":1,"right_click":3,"middle_click":2,"scroll_up":4,"scroll_down":5}
+        if self.read_only or button not in (*OFFSETS,*codes,"aim") or not self.check():
             raise Stop("Mouse input unavailable.")
         point = self.win.query_pointer()
         geom = self.win.get_geometry()
@@ -603,7 +659,8 @@ class GameWindow(Window):
             if inside(point.win_x + dx, point.win_y + dy) and self.check():
                 xtest.fake_input(self.d, X.MotionNotify, 1, x=dx, y=dy)
                 self.d.sync()
-            return
+                return
+            raise Stop('Camera movement would leave the selected window.')
         if not (5 <= x <= 95 and 7 <= y <= 95):
             raise Stop("Click too close to the edge.")
         px, py = round(geom.width * x / 100), round(geom.height * y / 100)
@@ -619,14 +676,18 @@ class GameWindow(Window):
             or not self.check()
         ):
             raise Stop("Could not verify the pointer target.")
+        if button=="aim":
+            return
+        if hold and button!="click":
+            raise Stop("Unsupported sustained pointer button")
         if hold:
             self.pressed=True
             xtest.fake_input(self.d,X.ButtonPress,1)
             self.d.sync()
             return
         try:
-            xtest.fake_input(self.d, X.ButtonPress, 1)
+            xtest.fake_input(self.d, X.ButtonPress, codes[button])
             self.d.sync()
         finally:
-            xtest.fake_input(self.d, X.ButtonRelease, 1)
+            xtest.fake_input(self.d, X.ButtonRelease, codes[button])
             self.d.sync()

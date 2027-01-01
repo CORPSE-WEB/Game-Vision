@@ -16,21 +16,34 @@ def monitor(stop, tell):
     def watch():
         try:
             with closing(display.Display()) as d:
-                code = d.keysym_to_keycode(XK.string_to_keysym("F8"))
-                if not code:
+                extra = getattr(stop, "hotkey", "F8")
+                keys = (
+                    ("F8", extra) if extra in ("F9", "F10", "F11", "F12") else ("F8",)
+                )
+                codes = [d.keysym_to_keycode(XK.string_to_keysym(k)) for k in keys]
+                code = codes[0]
+                if not all(codes):
                     raise Stop("F8 is unavailable.")
                 root = d.screen().root
                 grab_error = error.CatchError()
-                root.grab_key(code, X.AnyModifier, False, X.GrabModeAsync,
-                              X.GrabModeAsync, onerror=grab_error)
+                for code in codes:
+                    root.grab_key(
+                        code,
+                        X.AnyModifier,
+                        False,
+                        X.GrabModeAsync,
+                        X.GrabModeAsync,
+                        onerror=grab_error,
+                    )
                 d.sync()
                 if grab_error.get_error():
                     raise Stop("Could not reserve F8. Check other shortcut bindings.")
                 while not done.is_set() and not stop.is_set():
-                    down = d.query_keymap()[code // 8] & (1 << (code % 8))
+                    pressed = d.query_keymap()
+                    down = any(pressed[c // 8] & (1 << (c % 8)) for c in codes)
                     while d.pending_events():
                         event = d.next_event()
-                        if event.type == X.KeyPress and event.detail == code:
+                        if event.type == X.KeyPress and event.detail in codes:
                             down = True
                     if down:
                         stop.set()

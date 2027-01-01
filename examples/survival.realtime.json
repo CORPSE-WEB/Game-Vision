@@ -1,0 +1,13 @@
+{
+  "navigation": "four_way",
+  "controls": {"left": "a", "right": "d", "up": "w", "down": "s", "interact": "e"},
+  "anchor": [50, 39],
+  "reach": 14,
+  "pickup": "interact",
+  "rewards": {"collect": 20},
+  "sensors": {
+    "hud": {"box": [0, 78, 40, 91], "low": [235, 235, 235], "high": [255, 255, 255], "pixels": 14, "mode": "presence"},
+    "field": {"box": [43, 32, 57, 45], "low": [0, 120, 185], "high": [130, 255, 255], "pixels": 3, "mode": "presence"},
+    "resource": {"box": [0, 0, 100, 77], "low": [0, 34, 0], "high": [15, 61, 10], "pixels": 6, "mode": "nearest"}
+  }
+}
