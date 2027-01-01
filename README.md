@@ -1,6 +1,6 @@
-# Game Vision
+# Game Vision 2.1
 
-Game Vision controls a selected X11 or XWayland game window in single-player, private tests or explicitly permitted environments. The live controller reads the latest frame and runs local visual rules independently of optional model requests. See [real-time architecture, profiles and measurements](REALTIME.md) and the [earlier 2.0 experiments](GAME_VISION_2.md).
+Game Vision controls a selected X11 or XWayland game window in single-player, private tests or explicitly permitted environments. The live controller reads the latest frame and runs local visual rules independently of optional model requests. See [the 2.1 development report and measured limits](GAME_VISION_2_1.md), [worker architecture and game profiles](REALTIME.md) and the [earlier 2.0 experiments](GAME_VISION_2.md).
 
 Launch Game Vision from Applications or run `python agent.py` in the development environment. To upgrade an existing desktop installation, stop Game Vision and run `./reinstall-game-vision.sh` from this checkout. It uses `~/local-ai-agent/venv`, backs up code and learning data, tests, installs and verifies data checksums. Reopen the app after upgrading.
 
@@ -8,12 +8,21 @@ Launch Game Vision from Applications or run `python agent.py` in the development
 
 Use a disposable Terraria world, a windowed client and the classic heart and hotbar display. Select the game, verify the key bindings, enter “Explore right and jump over obstacles” and start Play with mouse control off. Confirm permission and focus the game. Check the Performance panel, then press F8 to stop. Try the opposite direction in a new run. Open inventory or settings should interrupt input. If the HUD is unrecognized, stop and check the profile. Recognition and route selection are estimates. Supervise the test.
 
+The native Terraria profile expects a classic HUD. It can move and jump using the current view. It may pause for a drop, a lost target or insufficient evidence. For aim and attack, enable mouse input only after verifying local enemy cues in an approved test. The lightweight rules do not cover every enemy, biome, UI scale or inventory. No game footage, learned weights or personal bindings ship with the repository.
+
+### Teach a local policy
+
+1. Check the selected layout and press Teach during authorized gameplay. Use at least three separate sessions for held-out evaluation, preferably five or more for calibration. Stop before changing the layout.
+2. After gameplay, open Lab → Dataset, then Train GRU + inverse. The Lab expects a separate Linux Python environment at `~/.local/share/game-vision-lab/vision/bin/python` with NumPy, OpenCV and a compatible PyTorch build. Set `GV_SERIES_LIMIT` to change the default 100,000-sample limit. PyTorch runs only in the training interpreter.
+3. Enable the temporal controller for a supervised foreground test. Low-confidence actions are withheld. A separately confirmed visual route can continue. Review outcomes in History. An inferred video action never becomes a human label.
+4. For object calibration use the [private clip review workflow](REALTIME.md#local-labels-and-templates). Keep recordings and weights outside the checkout.
+
 ## Select and research
 
 1. Open the desired game on the intended account. For online games choose a mode where automated play is permitted. The controller uses the current window and does not change Steam accounts, log in, join matches or bypass anti-cheat.
 2. In Play, choose Select window. Guide can optionally research a recognized Steam game on selection. This is off by default. For other windows, including browsers, enter the public title on Guide and choose Research. Keep browser games in a dedicated window. A title change stops browser control.
 3. Research sends public game identifiers and search terms to Steam, Wikipedia and YouTube. It uses yt-dlp, local Ollama and the configured vision model. A YouTube video ID overrides automatic expert selection. Recommendations rely on titles, descriptions, available English captions and sampled preview frames. A title cannot verify professional status. Review the source links in Guide, especially for sequels or custom keybinds. Search again to refresh saved notes.
-4. Play automatically shows the AI objective and active key bindings. Your saved edits take priority, followed by supported Steam game files (Valve user_keys_default.vcfg plus overrides when the game process identifies its account), then documented guide keys. Guide can switch off saved-key priority for the current selection. Edit keys saves corrections. An unverified WASD preset is clearly labeled. When research is unavailable the AI follows the visible in-game objective. The controller supports four directions, four actions and optional mouse controls. CLI sessions and offline training reuse available cached guides.
+4. Play automatically shows the AI objective and active key bindings. Your saved edits take priority, followed by supported Steam game files (Valve user_keys_default.vcfg plus overrides when the game process identifies its account), then documented guide keys. Guide can switch off saved-key priority for the current selection. Edit keys saves corrections. An unverified WASD preset is clearly labeled. When research is unavailable the AI follows the visible in-game objective. The editor supports four directions, four actions and optional mouse controls. [Realtime profiles](REALTIME.md#profiles-and-controls) can extend the mapped actions with sprint, crouch, tools and chords. CLI sessions and offline training reuse available cached guides.
 5. Choose 1 hour, 2 hours, 4 hours, a shorter preset or type 1–240 minutes. Preview sends no inputs. Start Play in a playable scene and focus the selected window. F8 or Stop ends a run. Verify F8 before relying on it. Background control is available for the built-in demo. Keep mouse control in the foreground. Native Wayland-only windows, some input systems and some game genres are unsupported.
 
 ## Team
@@ -73,6 +82,9 @@ python3 -m venv .venv
 python -m pip install -r requirements-dev.txt
 ./quality.sh
 python verify_latency.py --seconds 27 --delay 25
+python verify_endurance.py --seconds 3600
+# Optional with the isolated training environment
+OPENBLAS_NUM_THREADS=1 python verify_temporal.py
 GV_TEST_DEMO=1 xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" python smoke.py
 python agent.py --help
 ```
@@ -88,6 +100,8 @@ Play uses cached guide information and local inference only. Guide research is a
 ## Session diagnostics
 
 Set GV_METRICS=1 in the environment or copy .env.example to .env beside agent.py and enable it. Reading the file requires python-dotenv. The installed launcher uses ~/local-ai-agent/.env. Environment settings take precedence. With reporting enabled, each completed Play session replaces last-session.json and last-session.prom in ~/.local/share/game-vision. They contain numeric counters and a timestamp. No collector or network port is started. A local Prometheus textfile collector can read the .prom file with appropriate file permissions.
+
+The Performance panel shows capture, perception and decision rates, discarded work, confidence when available, frame age, input timings, reward history and system utilization. To display actual game FPS, export `GV_GAME_FPS_FILE` with the path to an independently updated numeric FPS sample or FPS-first CSV. Optionally export `GV_GAME_FPS_BASELINE` with the same scene's unassisted rate. A missing or stale sample is reported as unavailable. A screenshot rate cannot establish game performance.
 
 Compare capture_fps, strategy_mean_ms (when available), per-source reaction percentiles, confirmed_views, input_attempts, marker_moves and terrain_shifts to distinguish gameplay recognition problems from unconfirmed input. Pixel changes alone do not prove the game accepted an action.
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### 2.1 autonomous gameplay
+
+- Renew movement without a release gap, revalidate model deadlines at dispatch and track visible targets, approach velocity and dim terrain. Add reactive jumps, aimed attacks, retreat, resource navigation and configurable keyboard combinations.
+- Enable confidence-gated GRU proposals on active profiles. Separate fixture data, demonstrations and video estimates. Compare candidates against the current policy and roll back sustained live regressions.
+- Record paired observations, action traces and rewards with duplicate protection. Replay bounded evidence by priority and keep unassigned damage or death separate from skill learning.
+- Add private clip labeling, reviewed sprite templates, scored YOLOX detections, optional CPU ONNX Runtime execution and local-only future backend contracts.
+- Expand performance diagnostics, desktop checks, test coverage and controlled endurance verification. See [results and limitations](GAME_VISION_2_1.md).
+
+### Earlier real-time changes
+
 - Split live capture, OpenCV perception, decisions, input, strategy and journal work. Discard stale frames, cancel obsolete holds and keep input independent of local model latency.
 - Added configurable visual and reward profiles, stationary Terraria HUD recognition, simultaneous keyboard and mouse actions, obstacle recovery and bounded outcome replay. See [architecture and benchmarks](REALTIME.md).
 - Added a separate input release process, late target checks, crash tests and a reproducible delayed-strategy benchmark. Closed SQLite readers and bounded retained history.

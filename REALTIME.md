@@ -27,13 +27,16 @@ Local Ollama is restricted to loopback. A compact general route review uses a 38
 
 ## Profiles and controls
 
-Save the key layout with **Edit keys**. To customize the same window profile, create a sibling of `~/.local/share/game-vision/games/<slug>.json` named `<slug>.realtime.json`. Restart Play after edits. Use the following example only with matching test pixels. Colors are blue, green, red in the range 0–255. The profile cannot define executable code or extra keys.
+Save the key layout with **Edit keys**. To customize the same window profile, create a sibling of `~/.local/share/game-vision/games/<slug>.json` named `<slug>.realtime.json`. Restart Play after edits. Use the following example only with matching test pixels. Colors are blue, green, red in the range 0–255. Extra keys must be supported key names with no duplicates across the active layout. Profiles are data and cannot execute code.
 
 ```json
 {
   "kind": "platform",
   "route": "right",
   "strategy": false,
+  "navigation": "horizontal",
+  "bindings": {"sprint": "Shift_L", "crouch": "c", "tool1": "1"},
+  "combos": [["sprint", "jump"]],
   "colors": {
     "player": [230, 30, 25],
     "enemy": [24, 12, 214],
@@ -48,8 +51,29 @@ Save the key layout with **Edit keys**. To customize the same window profile, cr
 
 - **generic** is the default for unknown games. It requires reviewed gameplay and can track distinct markers. Browser and CS2 selections retain generic validation. Disabling strategy here leaves input paused.
 - **terraria** is selected by the native executable. The classic heart row, highlighted hotbar and visible scene establish play without requiring movement. Inventory and missing HUD cues veto input. Grass edges, local motion, nearby green slimes with a visible health bar and heart count are estimates. The detector separates thin bridges between hearts and confirms decreases over multiple views. Default travel is right. Use a single direction in the objective to override it or “hold position” to stay still.
-- **platform** requires a unique player marker and a second world marker. Optional classes include enemy, resource, obstacle, interact and death. Matching uses a tolerance of 12 per color channel and rejects ambiguous regions. A gather or collect objective can stop near a tracked resource. A calibrated resource or interaction marker does not establish inventory changes.
+- **platform** requires a unique player marker and a second visible world cue or a configured `hud` marker. Optional classes include enemy, resource, obstacle, interact, projectile, menu, death and a horizontally moving health indicator. An explicit menu marker vetoes input. A HUD or player disappearing stops the controller. Matching uses a tolerance of 12 per color channel and rejects ambiguous regions. A gather or collect objective can stop near a tracked resource. A calibrated resource or interaction marker does not establish inventory changes.
 - Fresh Lab detections can supply compatible object labels. The optional YOLOX path takes a trusted local decoded export and label file, `<layout>.yolox.onnx` and `<layout>.yolox.json`, beside the layout memory. It uses OpenCV by default. Install `requirements-vision.txt` in the existing Lab vision environment and set `GV_ONNX_RUNTIME=1` to try one-thread CPU inference with OpenCV fallback.
+
+Use `navigation: "four_way"` for a top-down resource objective. The default assumes horizontal travel and jumps. Map up to eight extra actions from sprint, crouch, tool1–tool9, dash, jump, attack and interact. Choose up to eight chords of two or three mapped action names. The example assumes the base layout already maps jump and leaves the three extra keys free. The combined action space is capped at 255. Browser and CS2 profiles cannot extend the layout. Changing bindings gives demonstrations a separate layout identity. Keyboard attacks require an attack binding. Aiming uses only a current tracked target with mouse explicitly enabled.
+
+## Local labels and templates
+
+1. In History enable **Record local replays** for a permitted single-player session, then stop Play. Use only recordings you can keep privately. The label export persists separately from the rolling clip history.
+2. Run the commands below in the checkout with the desktop Python environment active. Replace session 1, clip IDs and box corners with actual values. To find sessions, query `SELECT id,started FROM sessions ORDER BY id DESC LIMIT 10` in the local `sessions.sqlite`. Export prints the folder under `~/.local/share/game-vision/labels/<session>`. Inspect its `images` and `classes.json` files.
+3. Supply every box for an image in a single review command, in original image pixels from upper left to lower right. A review replaces that image’s labels. Mark an empty image only after checking it. The resulting per-image text uses zero-based class IDs and normalized center, width and height. Reserve entire sessions from different scenes for testing.
+4. For local template matching, put `"templates": [[1, 5]]` in the same game’s platform or Terraria profile. Use at most six small, textured, tightly cropped enemy, projectile, resource, interact or obstacle boxes in total. The matcher searches near the player at a normalized width of 320 pixels, requiring the same aspect ratio and correlation of at least 0.84. Camera zoom, animation and lighting can all break the match. Test in Preview and supervise first use. Delete the templates entry to disable it.
+
+```sh
+python -m gamesight.labels export 1
+python -m gamesight.labels review 1 5 --box enemy 218 220 241 256
+python -m gamesight.labels review 1 6 --empty
+# Optional evaluation on a DIFFERENT, already reviewed session
+python -m gamesight.labels check 2 /path/to/trusted/model.onnx
+```
+
+The check command requires a same-stem JSON array of class names and a local decoded YOLOX export with output shape `[1,N,5+C]` on a 416-square padded BGR input. It compares reviewed images only, matching each reference at most once at same-class IoU ≥ 0.5. It reports counts, precision and recall. Use a Python environment with the desktop dependencies and optional ONNX Runtime if selected. Keep footage, annotations and trained weights private. No game-specific YOLOX weights ship with Game Vision.
+
+The optional worker retains at most 500 candidates before class-wise NMS and returns at most 12 scored boxes. Set `GV_DETECTOR_OCR=1` to add OCR when using a custom detector. Visual tracking pairs new positions with predicted positions of the same class and source. Two distinct samples at confidence ≥ 0.80 are needed before target use. Repeating one slow detection cannot confirm it. A track ID denotes a short-lived association, never ground truth. Approaching projectiles are estimated from velocity. A dim-terrain fallback compares four disjoint high-pass patches and requires three clear, matching offsets. UI motion or one moving sprite is insufficient.
 
 ## Learning and recovery
 
@@ -57,7 +81,39 @@ The input owner acknowledges an actual dispatch before the policy attributes an 
 
 Each game, layout, objective and reward configuration has a bounded local replay of 512 attributed outcomes. On reload, chronological replay discounts older values by 0.8 per observation. At least two observations are needed to change an action preference. Negative evidence can favor a jump over another failed step. Successful wall jumps can change jump duration. Reward overrides must preserve the event sign and have magnitude at most 100. Sharing is off by default. Matching nonempty transfer names share only a direction-specific wall jump preference after four consecutive verified successes and positive value. No keys, frames or full policies cross games. Manual demonstrations and validated GRU suggestions remain separate from rewards.
 
-## Measurements on the development machine
+Replay also samples up to 16 rows weighted by surprise, refining scores without adding visits. A single adverse sample does not permanently ban a jump. A blocked route has a limited retry budget and may end in a deliberate pause. An emergency reaction can interrupt it. The controller never treats a direction change as exploration.
+
+| Event in the profile | Default | Evidence required in Play |
+| --- | ---: | --- |
+| `objective` | +100 | Rising, confirmed completion marker |
+| `kill` | +25 | Attack, tracked enemy gone and new defeat marker |
+| `collect` | +15 | Nearby tracked item, relevant movement or interaction, item gone and new pickup marker |
+| `explore` | +10 | Travel, scene change, new area cue and unseen scene |
+| `dodge` | +5 | Same projectile receding after evasion with unchanged observed health |
+| `progress` | +1 | Aligned goal approach or supporting terrain motion |
+| `loop` | −10 | Alternating travel returning to the same view |
+| `blocked` | −10 | Failed motion or collision |
+| `damage` | −20 | Health loss |
+| `stuck` | −25 | Repeated blockage |
+| `death` | −100 | Death cue |
+
+Configure colors for `objective`, `kill`, `collect` and `explore` only when a game exposes distinct indicators. Default Terraria cannot confirm every event. Estimates can be wrong. A score is a proxy for the visible outcome. The journal joins `actions`, `action_trace` and `transitions` by session and step, including monotonic observation and dispatch times, before/after state, evidence and reward. Unknown outcomes remain unrated. Late health loss and death go to `session_events` without training a guessed action. Training and gameplay use the same nonblocking process lock.
+
+### Temporal policy and promotion
+
+Teach and verified manual demonstrations supply labeled sequences. Offline video estimates, simulator examples and real demonstrations are separate. The forward GRU processes five observations with gaps under 160 ms, with a 360-feature format and compatibility for older 324-feature policies. Live predictions must exceed the saved confidence gate (at least 0.85), have a top-two margin of at least 0.30, repeat and pass local safety checks. The action set includes mapped chords and target-relative aim. The inverse model is for offline estimation. No training occurs in the input loop.
+
+The evaluator holds out whole sessions, uses a separate calibration split when available and compares candidates with the existing policy and training majority. Promotion requires ≥70% accuracy, more than 0.5 percentage point improvement, ≥25% confident correct with no decline, and ≤5% confident errors with at most 0.5 percentage point regression. These fractions use the entire held-out sample. With at least 12 rated GRU outcomes per goal and checkpoint, the last 12 cause rollback between sessions at ≤20% success or a drop of at least 25 points against a previous policy with ≥12 ratings. Without a previous policy, the failed checkpoint is quarantined. Only rated GRU decisions count. Keep backups when experimenting.
+
+### Inference boundary
+
+Play uses local perception and policy, a single asynchronous route reviewer and a journal writer. The coordinator shares an inference lock. Offline learning, coding agents and chat do not schedule movements. The Performance panel and optional metrics expose rolling stage rates, age, timing, feedback and track counts. See [session diagnostics](README.md#session-diagnostics) for independent game FPS.
+
+`policy_port.py` defines optional standalone and dedicated configuration, device lists, an offline candidate interface and a nonblocking policy adapter. The default has no transport. A future adapter attached as `Run.policy_link` receives timestamped JPEG packets with stream, epoch and frame identifiers. Only mapped, recent, in-order proposals may be considered. The local clock measures round-trip age and expires missing responses (250 ms by default). The input owner continues to enforce focus, scene and the 100 ms frame deadline. Disconnection stops the run and releases controls. These contracts and fake-link tests do not implement a LAN server, remote training or multi-GPU scheduling. No listener, discovery or upload is enabled.
+
+## Historical measurements before 2.1
+
+See [Game Vision 2.1](GAME_VISION_2_1.md) for the current tests and limits.
 
 Intel Core Ultra 5 250KF Plus, 32 GB DDR5, RX 6900 XT 16 GB. Tests used an isolated Xvfb desktop and a disposable Terraria single-player character and world. The original controller came from commit `58d41b4`. The two 15-second runs started at spawn, with the same 800 × 600 client, rightward exploration objective and mouse off. World lighting and background load varied. These samples preceded final input and learning hardening.
 
