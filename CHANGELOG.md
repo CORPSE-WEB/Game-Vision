@@ -4,6 +4,9 @@
 
 ### 2.1 autonomous gameplay
 
+- Remove language-model authorization from all Play and takeover paths. Use local recognition for generic profiles. Restrict optional asynchronous planning to broad objectives, and add a process-wide language-model off switch and an offline trained-policy test.
+- Score short directional approaches before renewal. A moving avatar against a static background no longer counts as blocked.
+
 - Renew movement without a release gap, revalidate model deadlines at dispatch and track visible targets, approach velocity and dim terrain. Add reactive jumps, aimed attacks, retreat, resource navigation and configurable keyboard combinations.
 - Enable confidence-gated GRU proposals on active profiles. Separate fixture data, demonstrations and video estimates. Compare candidates against the current policy and roll back sustained live regressions.
 - Record paired observations, action traces and rewards with duplicate protection. Replay bounded evidence by priority and keep unassigned damage or death separate from skill learning.

@@ -6,11 +6,42 @@ Local development and testing on 1 January 2027. Use only in single-player, priv
 
 The local starting point was `ed4a484` on `feature/local-realtime-overhaul`. It already had independent workers. The earlier implementation on `main` is covered by the [historical comparison](REALTIME.md#historical-measurements-before-21). The 2.1 baseline exposed a second cause of pauses. At night the character moved while its visual progress counter stayed at zero. This exhausted the retry budget, even though the model and input threads were responsive.
 
-- Capture, visual processing, policy, input, route review and storage have separate responsibilities. Each live handoff retains only the most recent work. The owner renews validated movement without releasing the key between steps. It rechecks focus, manual override, scene and proposal age before dispatch. Attacks, jumps, retreat and interaction can preempt travel.
-- The controller uses stable HUD cues, color and optional sprite tracking, short-lived IDs, projectile motion estimates, ground patches and a high-pass fallback for dim terrain. An active profile can continue while model requests are pending. Unrecognized windows still require review. Reversal detection, progress budgets, obstacle jumps and bounded retries can stop a route when evidence runs out.
+- Capture, visual processing, policy, input, strategic planning and storage have separate responsibilities. Each live handoff retains only the most recent work. The owner renews validated movement without releasing the key between steps. It rechecks focus, manual override, scene and proposal age before dispatch. Attacks, jumps, retreat and interaction can preempt travel.
+- The controller uses stable HUD cues, color and optional sprite tracking, short-lived IDs, projectile motion estimates, ground patches and a high-pass fallback for dim terrain. An active profile can continue while model requests are pending. Unknown windows need local calibration or matching prior lessons. A language model cannot authorize, delay or veto movement. Reversal detection, progress budgets, obstacle jumps and bounded retries can stop a route when evidence runs out.
 - Profiles extend the original key editor. The temporal GRU uses five-frame history, calibrated confidence, repeated proposals, an action margin and mapped action combinations. Local visual safety and current targets constrain it. Development agents, online research, chat and training stay outside Play.
 - A journal links input attempts to later observations. Only supported outcomes affect action preferences. Bounded prioritized replay, narrowly scoped jump transfer and offline checkpoint evaluation are separate from demonstration storage. Rated live outcomes can trigger automatic rollback. Metrics distinguish tentative detections, skipped work, successful and failed attempts, setbacks and rewards.
 - A nonblocking adapter contract prepares for a future dedicated machine. This release has no remote policy service. Current gameplay, training and inference run locally. No system graphics settings or existing model weights were changed.
+
+## Language models disabled
+
+The final Play path uses no language model for recognition, manual resume, travel, safety, aiming or recovery. The old reviewer is restricted to Preview. Even with advisory planning enabled, optional text suggestions are limited to `gather` or `explore` for open-ended practice. The local policy publishes first. Unknown or unsafe scenes pause on local evidence alone.
+
+### Trained offline controller
+
+`verify_offline.py` trained a 32-unit GRU on 12,600 five-frame sequences from 90 separate simulator sessions, using the live 640-pixel scale, a mix of target distances and more axis-aligned motion. A scripted teacher supplied training labels only. The held-out 2,520 sequences measured 97.3% accuracy, 96.6% confident correct and 2.1% confident wrong, with a 34.2% majority baseline. This simulator checkpoint was temporary and never installed for real games.
+
+The test used the normal worker pipeline and the shipped Beacon Run game callbacks in the software adapter. It disabled language models, trapped model clients, warmup, scene review, tips, strategy and network connect calls, and counted accepted dispatches by source. It added one approaching test projectile to the observed pixels after three seconds. The game itself handles movement, scoring and changing target locations. The test fails on any attempted connection, insufficient trained-policy activity, missing evasion, no subsequent neural progress or held input at exit.
+
+- The 60.07-second run processed 3,576 frames at 59.66 rolling decisions/s. GRU evaluation p95 was 1.63 ms. The GRU supplied 806 of 870 dispatched actions in all four directions. Local route logic supplied 60 and the hazard policy issued four retreats. There were 37 collections, 25.98 ms from projectile appearance to retreat, zero language-model or network attempts and no held keys at exit.
+- A second 60.03-second run imported the installed desktop modules and used another separately trained simulator checkpoint. It processed 3,577 frames at 59.46 decisions/s with GRU p95 of 1.49 ms. It recorded 796 neural, 65 local route and four retreat actions, 37 collections, 25.89 ms to retreat, zero language-model or network attempts and no held input. Both checks disabled access inside the application process and left the system Ollama service untouched.
+- Early testing found a short-tap renewal could erase movement evidence and a stationary background could incorrectly indicate collision. Both were corrected. In a 12-second ablation with the visual goal fallback removed the retrained GRU collected three targets before stalling. With the normal local steering fallback it collected seven. The production controller combines the trained policy with local visual rules. General autonomous play from GRU predictions alone remains unproven.
+
+### Installed Terraria, language models disabled
+
+Two additional single-player trials ran the installed final application modules with `GV_NO_LANGUAGE_MODELS=1` and instrumented language-model entry points. Both used local visual control and the reviewed patches. A trained Terraria policy was unavailable.
+
+| Result | Left, 30 seconds | Right, 25 seconds |
+| --- | ---: | ---: |
+| Frames / confirmed views | 1,790 / 1,062 | 1,491 / 931 |
+| Decisions/s | 59.69 | 59.65 |
+| Dispatches / matching terrain shifts | 34 / 20 | 63 / 56 |
+| Threat jumps / recovery jumps | 9 / 9 | 2 / 2 |
+| Capture through dispatch p95 | 12.92 ms | 12.88 ms |
+| Input dispatch p95 | 1.71 ms | 1.55 ms |
+| Language-model calls / held inputs at stop | 0 / 0 | 0 / 0 |
+| Estimated net reward | −160 | +46 |
+
+The left run included damage and death. The right run stopped progressing in a dark cave. No model gate was involved. Lost HUD cues and uncertainty still suppress input. These short tests verified movement and jump reactions without language assistance. They did not verify trained Terraria combat.
 
 ## Terraria single-player
 
@@ -41,9 +72,9 @@ Terraria's F10 readout showed about 59–61 FPS for the baseline and the install
 
 ### Navigation, combat and limitations
 
-A 50-second leftward run exposed a 23.30 s gap after dim ground went unrecognized. A first attempted fix still had a 24.27 s gap in a separate 40-second run. The final fallback uses agreement across three of four disjoint filtered regions. On the two saved sequences it recognized seven and nine consecutive shifts, then correctly classified stationary frames. It abstained on some vertical changes.
+A 50-second leftward run exposed a 23.30 s gap after dim ground went unrecognized. A first attempted fix still had a 24.27 s gap in a separate 40-second run. The dim-terrain fallback uses agreement across three of four disjoint filtered regions. On the two saved sequences it recognized seven and nine consecutive shifts, then correctly classified stationary frames. It abstained on some vertical changes.
 
-| Final code, mouse enabled | 35 s run | 22 s run |
+| Terrain fix before the model-independence update, mouse enabled | 35 s run | 22 s run |
 | --- | ---: | ---: |
 | Processed / confirmed frames | 2,087 / 1,313 | 1,311 / 1,305 |
 | Rolling FPS | 59.65 | 59.67 |
@@ -65,17 +96,17 @@ Run from the checkout with [development dependencies](README.md#development-setu
 
 | Test | Starting checkout | 2.1 |
 | --- | ---: | ---: |
-| pytest / subtests | 133 / 15 | 177 / 15 |
+| pytest / subtests | 133 / 15 | 182 / 15 |
 | Package statement coverage with pytest | 50% | 65% |
-| Package coverage including Tk/Xvfb | not measured | 81% (6,154 of 7,557) |
-| Injected stall, rolling timeline FPS | 59.77 | 59.67 |
-| Attempts in 27 s / during first 25 s stall | 92 / 85 | 109 / 101 |
-| Simulated capture through input p50 / p95 / p99 | 8.07 / 8.25 / 8.56 ms | 5.01 / 5.58 / 6.37 ms |
-| Simulated enemy appearance to first attack | 8.07 ms | 23.00 ms |
+| Package coverage including Tk/Xvfb | not measured | 81% (6,116 of 7,512) |
+| Injected stall, rolling timeline FPS | 59.77 | 59.58 |
+| Attempts in 27 s / during first 25 s stall | 92 / 85 | 109 / 100 |
+| Simulated capture through input p50 / p95 / p99 | 8.07 / 8.25 / 8.56 ms | 4.93 / 5.17 / 6.17 ms |
+| Simulated enemy appearance to first attack | 8.07 ms | 22.49 ms |
 
-The final delay fixture processed 1,610 frames with 59.67 perception and 59.64 decision updates per second. It had one expired proposal, zero overwrites, 107 terrain matches and 0.07 ms p95 simulated dispatch. It cleared the obstacle, combined movement, jump and aim, ignored the late left command and released all inputs. Requiring two sightings increased the first-attack latency. A 25-second model wait was deliberately injected, not measured as a natural LLM stall.
+The final delay fixture processed 1,610 frames with 59.59 perception and 59.56 decision updates per second. It had one expired proposal, zero overwrites, 107 terrain matches and 0.07 ms p95 simulated dispatch. It cleared the obstacle, combined movement, jump and aim, ignored the late left command and released all inputs. Requiring two sightings increased the first-attack latency. A 25-second model wait was deliberately injected, not measured as a natural LLM stall.
 
-`./quality.sh` passed the configured critical Flake8 checks, Black and mypy for the backend and frontend, pytest and the isolated desktop exercise. Desktop tests cover manual interruption and resume, reload of seven examples, collection, F8, foreground step, UI routing and crash release of movement, jump and mouse. The verified desktop upgrade also checked existing learning data by checksum. A separate `./verify.sh` pass in the installed environment completed all 177 tests and the Xvfb exercise after the final cross-session regression was added.
+`./quality.sh` passed the configured critical Flake8 checks, Black and mypy for the backend and frontend, pytest and the isolated desktop exercise. Desktop tests cover manual interruption and resume, reload of seven examples, collection, F8, foreground step, UI routing and crash release of movement, jump and mouse. The verified desktop upgrade also checked existing learning data by checksum. A separate `./verify.sh` pass in the installed environment completed all 182 tests and the Xvfb exercise.
 
 A controlled unmarked step illustrates the replay effect. Across four fresh controllers sharing one temporary store, the first two failed to walk, then jumped at about 246 and 243 ms. The next two jumped on the first action at about 24 ms. Final simulated distance rose from about 77 to 112 units after 0.58 s. The automated test checks the first three decisions across sessions. This demonstrates scoped adaptation on one fixture. There is no measured cross-game gain.
 
@@ -83,16 +114,17 @@ A controlled unmarked step illustrates the replay effect. Across four fresh cont
 
 The first endurance runs exposed a resource split by the player label. Earlier trials stopped progressing near 305 and 377 collections. A resource-specific closing operation and regression checks address the occlusion. The hour test uses a separate temporary data directory, foreground software callbacks, no external input or models, and stops on 15 seconds without a pickup. It reports process RSS and checks release at exit.
 
-At 1,200.8 seconds the ongoing run had 71,614 frames, 720 collections and 59.61 rolling FPS. A separate 120.1-second check on the final gameplay code recorded 7,160 frames, 541 actions, 72 collections and no held inputs at exit. The one-hour run started after the resource fix and before the final journal, proposal deadline and dim-terrain updates. Continuous one-hour Terraria testing remains unverified.
+The 3,600-second software run completed 214,746 frames, 16,211 dispatches and 2,161 collections. It ended at 59.65 rolling FPS with 120,932 KiB process RSS and no held keys. This was an intermediate build after the resource fix, before the journal, proposal deadline, dim-terrain and language-model changes. A separate 120.1-second check after the terrain fix recorded 7,160 frames, 541 actions, 72 collections and no held inputs at exit. The hour result does not certify the latest revision. Continuous one-hour Terraria testing remains unverified.
 
 ```sh
 ./quality.sh
 python verify_latency.py --seconds 27 --delay 25
 python verify_endurance.py --seconds 3600
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python verify_temporal.py
+GV_NO_LANGUAGE_MODELS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python verify_offline.py --seconds 60
 ```
 
-### Temporal controller
+### Earlier temporal comparison
 
 A temporary simulator dataset used a scripted movement teacher, 90 sessions and 12,600 samples. Whole held-out sessions contained 2,520 samples. The forward model reached 92.0% accuracy versus 33.0% majority. Across all validation samples, 80.3% were confident and correct, and 2.7% confident and wrong. Training took 2.16 s. The inverse model reached 92.4%, with 78.0% confident correct and 0.7% confident wrong in 1.72 s. The video exercise emitted 86 unverified estimates from 90 frames. No simulator weights entered live Play.
 
@@ -125,9 +157,9 @@ Changes relative to `ed4a484`. No tracked files were removed.
 | --- | --- | --- |
 | Controller and tracking under `gamesight/` | `entities.py`, `policy_port.py` | `autoplay.py`, `controls.py`, `frames.py`, `profiles.py`, `realtime.py`, `reflex.py`, `tracking.py` |
 | Training and storage under `gamesight/` | `checkpoints.py`, `labels.py`, `replay.py`, `runtime_lock.py` | `coach.py`, `experience.py`, `learning.py`, `storage.py`, `temporal.py` |
-| Integration under `gamesight/` | — | `coordinator.py`, `performance.py`, `portal.py`, `ui.py` |
-| `gamesight/backend/` | — | `lab.py`, `lab_worker.py`, `metrics.py`, `vision.py`, `yolox.py` |
-| Tests and verification | `test_autonomous.py`, `test_offline_workers.py`, `verify_endurance.py` | `quality.sh`, `smoke.py`, `test_realtime.py`, `verify_latency.py`, `verify_temporal.py` |
+| Integration under `gamesight/` | — | `coordinator.py`, `models.py`, `performance.py`, `portal.py`, `ui.py` |
+| `gamesight/backend/` | — | `lab.py`, `lab_worker.py`, `lessons.py`, `metrics.py`, `vision.py`, `yolox.py` |
+| Tests and verification | `test_autonomous.py`, `test_offline_workers.py`, `verify_endurance.py`, `verify_offline.py` | `quality.sh`, `smoke.py`, `test_coach.py`, `test_motion.py`, `test_realtime.py`, `test_repair.py`, `test_upgrade.py`, `test_v2.py`, `verify_latency.py`, `verify_temporal.py` |
 | Configuration | — | `.dockerignore`, `.env.example`, `.gitignore`, `requirements-dev.txt`, `requirements-vision.txt` |
 | Documentation | `GAME_VISION_2_1.md` | `README.md`, `REALTIME.md`, `GAME_VISION_2.md`, `CHANGELOG.md` |
 
