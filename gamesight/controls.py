@@ -8,7 +8,7 @@ import re
 import string
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from Xlib import X, display, error
@@ -135,6 +135,15 @@ class Mapping:
     keys: tuple
     labels: tuple
     profile: str = ""
+    bindings: tuple = ()
+    combos: tuple = ()
+
+    def configured(self, target):
+        from .profiles import Profile
+        rules=Profile.load(target)
+        if not rules.bindings and not rules.combos:
+            return self
+        return replace(self,bindings=rules.bindings,combos=rules.combos)
 
     @classmethod
     def preset(cls, name):
@@ -143,6 +152,8 @@ class Mapping:
     def __post_init__(self):
         if len(self.keys) != 8 or any(key not in KEYS for key in self.keys):
             raise ValueError("Pick keys from the list.")
+        if any(k not in KEYS or not k for _,k in self.bindings):
+            raise ValueError("Choose a supported action key")
         if len(set(self.bound)) != len(self.bound):
             raise ValueError("Each key can have only one function.")
         if len(self.labels) != 4 or any(
@@ -156,6 +167,11 @@ class Mapping:
             for key, label in zip(self.keys[4:], self.labels)
             if key
         ]
+        active.extend(name for name,_ in self.bindings)
+        if any(any(name not in active for name in row) for row in self.combos):
+            raise ValueError("Combination requires mapped actions")
+        if len(self.actions)>255:
+            raise ValueError("Too many configured actions")
         if len(set(active)) != len(active) or any(
             not name or name in (*POINTER, "none", "wait") for name in active
         ):
@@ -173,7 +189,7 @@ class Mapping:
 
     @property
     def bound(self):
-        return tuple(key for key in self.keys if key)
+        return tuple(key for key in self.keys if key)+tuple(key for _,key in self.bindings)
 
     @property
     def moves(self):
@@ -185,9 +201,10 @@ class Mapping:
 
     @property
     def buttons(self):
-        return {"none": ()} | {
+        base={"none": ()} | {
             label: (key,) for label, key in zip(self.labels, self.keys[4:]) if key
-        }
+        } | {name:(key,) for name,key in self.bindings}
+        return base | {"+".join(row):tuple(base[name][0] for name in row) for row in self.combos}
 
     @property
     def actions(self):
@@ -208,13 +225,19 @@ class Mapping:
         )
 
     def memory(self, target):
+        if not self.bindings and not self.combos and hasattr(target,"settings") and target.settings.with_suffix(".realtime.json").is_file():
+            configured=self.configured(target)
+            if configured!=self:
+                return configured.memory(target)
         stamp = identity(target.slug, self.profile, self.keys, self.labels)
+        if self.bindings or self.combos:
+            stamp=identity(stamp,self.bindings,self.combos)
         memory = Memory(
             stamp, directory=storage.DATA / "games", moves=tuple(self.actions)
         )
         # Copy only equivalent movement lessons into a new verified profile.
         base = Mapping.preset("WASD")
-        if (not memory.path.exists() and not self.profile and self != base
+        if (not memory.path.exists() and not self.bindings and not self.combos and not self.profile and self != base
                 and self.keys[:5] == base.keys[:5] and self.labels[0] == "jump"):
             old = base.memory(target)
             for i in range(old.count):

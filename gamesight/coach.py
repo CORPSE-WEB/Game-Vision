@@ -1,4 +1,5 @@
 """Per-profile tabular learning, checkpointed sessions and sampled local replays."""
+import json
 import sqlite3
 import time
 from contextlib import closing
@@ -22,6 +23,12 @@ def connect(*, transfer=False):
     CREATE TABLE IF NOT EXISTS action_trace(session INTEGER, step INTEGER, frame_id INTEGER,
         intended TEXT, inputs TEXT, frame_age REAL, ended REAL, after_id INTEGER,
         evidence TEXT, PRIMARY KEY(session,step));
+    CREATE TABLE IF NOT EXISTS session_events(
+        session INTEGER,frame_id INTEGER,observed REAL,event TEXT,reward INTEGER,
+        PRIMARY KEY(session,frame_id,event));
+    CREATE TABLE IF NOT EXISTS transitions(
+        session INTEGER,step INTEGER,observed REAL,before_state TEXT,after_state TEXT,
+        reward INTEGER,event TEXT,evidence TEXT,PRIMARY KEY(session,step));
     CREATE INDEX IF NOT EXISTS recent_games ON sessions(game, id DESC);
     CREATE INDEX IF NOT EXISTS session_clips ON clips(session, id);
     """)
@@ -37,6 +44,7 @@ class Coach:
         self.db.commit()
         self.profile=profile
         self.bad=self.good=self.next_frame=self.next_save=0
+        self.next_commit=0
         self.failures={}
         self.hits={}
 
@@ -63,6 +71,26 @@ class Coach:
     def result(self,step,outcome,event,reward):
         self.db.execute("UPDATE actions SET outcome=?,event=?,reward=? WHERE session=? AND step=?",
             (outcome,event,reward,self.id,step))
+
+    def transition(self,a,view,event,reward,evidence):
+        def observation(v):
+            return json.dumps(dict(id=v.frame.index,t=v.frame.start,scene=v.scene,
+                health=v.health,player=v.player,enemy=v.enemy,resource=v.resource,
+                obstacle=v.wall,signals=sorted(v.signals),incoming=bool(v.incoming),
+                confidence=float(v.confidence)),separators=(",",":"),allow_nan=False)
+        saved=self.db.execute("INSERT OR IGNORE INTO transitions VALUES(?,?,?,?,?,?,?,?)",
+            (self.id,a.step,view.frame.start,observation(a.view),observation(view),reward,event,evidence))
+        if a.step%512==0:
+            self.db.execute("DELETE FROM transitions WHERE rowid <= (SELECT rowid FROM transitions ORDER BY rowid DESC LIMIT 1 OFFSET 100000)")
+        return bool(saved.rowcount)
+
+    def session_event(self,view,event,reward):
+        result=self.db.execute("INSERT OR IGNORE INTO session_events VALUES(?,?,?,?,?)",
+            (self.id,view.frame.index,view.frame.start,event,reward))
+        if self.db.in_transaction and time.monotonic()>=self.next_commit:
+            self.db.commit()
+            self.next_commit=time.monotonic()+.5
+        return bool(result.rowcount)
 
     def learned(self,scene):
         return self.db.execute("SELECT action,round(value,2),visits FROM skills WHERE profile=? AND scene=? ORDER BY value DESC",
@@ -91,14 +119,15 @@ class Coach:
         return next((a for a,q,n in rows if n>=2 and q>.45 and a in allowed
                      and a.endswith("|none") and a!="still|none"),None)
 
-    def snapshot(self,run,frame,event):
+    def snapshot(self,run,frame,event,step=None):
         now=time.monotonic()
         if self.record and (now>=self.next_frame or event in ("damage","death","blocked")):
             self.next_frame=now+2
             self.db.execute("INSERT INTO clips(session,step,event,detail,jpg) VALUES(?,?,?,?,?)",
-                            (self.id,run.sent,event,run.timeline.detail,frame.jpg))
+                            (self.id,run.sent if step is None else step,event,getattr(frame,"detail",run.timeline.detail),frame.jpg))
             self.db.execute("DELETE FROM clips WHERE id <= (SELECT id FROM clips ORDER BY id DESC LIMIT 1 OFFSET 1800)")
-        if self.db.in_transaction:
+        if self.db.in_transaction and now>=self.next_commit:
+            self.next_commit=now+.5
             self.db.commit()
         if now>=self.next_save:
             self.next_save=now+5

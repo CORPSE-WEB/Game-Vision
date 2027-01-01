@@ -79,7 +79,10 @@ def train(source):
             )
             f.flush()
             if path.exists():
-                os.replace(path, path.with_suffix(".previous"))
+                # Keep the serving checkpoint in place until publication.
+                import shutil
+
+                shutil.copy2(path, path.with_suffix(".previous"))
             os.replace(f.name, path)
         finally:
             Path(f.name).unlink(missing_ok=True)
@@ -160,20 +163,26 @@ def detect(model, frame):
 
 def observe(game):
     import base64, cv2, numpy as np, re
-    from rapidocr import RapidOCR
 
-    engine = RapidOCR()
+    engine = None
     hk = detector() if game == "hollow" else None
     custom = None
     if game.startswith("yolox:"):
         try:
-            from yolox import Detector
+            if __package__:
+                from .yolox import Detector
+            else:
+                from yolox import Detector
 
             custom = Detector(Path(game[6:]))
         except Exception as exc:
             print("ERROR YOLOX unavailable " + str(exc)[:120], flush=True)
     import time
 
+    if custom is None or os.getenv("GV_DETECTOR_OCR") == "1":
+        from rapidocr import RapidOCR
+
+        engine = RapidOCR()
     next_ocr = 0.0
     anchors = {}
     for line in sys.stdin:
@@ -187,7 +196,7 @@ def observe(game):
                     print("ERROR YOLOX disabled " + str(exc)[:120], flush=True)
                     custom = None
                     continue
-            if custom is not None and time.monotonic() < next_ocr:
+            if engine is None or (custom is not None and time.monotonic() < next_ocr):
                 print("GV " + json.dumps(boxes[:20]), flush=True)
                 continue
             next_ocr = time.monotonic() + 1.5
@@ -301,4 +310,11 @@ if __name__ == "__main__":
         "search": search,
         "cs2": cs2,
     }
-    operations[sys.argv[1]](*sys.argv[2:])
+    if sys.argv[1] in ("train", "video"):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from gamesight.runtime_lock import activity_lock
+
+        with activity_lock():
+            operations[sys.argv[1]](*sys.argv[2:])
+    else:
+        operations[sys.argv[1]](*sys.argv[2:])

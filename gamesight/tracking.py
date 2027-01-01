@@ -81,27 +81,33 @@ def response(before, after, move, player=None, scrolling=False):
     if not scrolling or not dx:
         return None
     # Estimate consensus motion across separate regions before phase correlation.
-    if before.gray.shape == after.gray.shape and before.gray.shape == (63,112):
-        roi=before.gray[21:59]
-        points=cv2.goodFeaturesToTrack(roi,60,.025,4)
-        if points is not None and len(points)>=12:
-            moved,ok,err=cv2.calcOpticalFlowPyrLK(roi,after.gray[21:59],points,None,winSize=(13,13),maxLevel=2)
+    if before.gray.shape == after.gray.shape and before.gray.shape == (63, 112):
+        roi = before.gray[21:59]
+        points = cv2.goodFeaturesToTrack(roi, 60, 0.025, 4)
+        if points is not None and len(points) >= 12:
+            moved, ok, err = cv2.calcOpticalFlowPyrLK(
+                roi, after.gray[21:59], points, None, winSize=(13, 13), maxLevel=2
+            )
             if moved is not None:
-                keep=(ok[:,0]==1)&(err[:,0]<10)
-                offsets=(moved-points)[keep,0,:]
-                if len(offsets)>=12:
-                    median=np.median(offsets,axis=0)
-                    agree=np.linalg.norm(offsets-median,axis=1)<.7
-                    locations=points[keep,0,0][agree]
-                    if (agree.mean()>.8 and np.count_nonzero(locations<42)>=4
-                            and np.count_nonzero(locations>70)>=4 and median[0]*dx<-.9):
+                keep = (ok[:, 0] == 1) & (err[:, 0] < 10)
+                offsets = (moved - points)[keep, 0, :]
+                if len(offsets) >= 12:
+                    median = np.median(offsets, axis=0)
+                    agree = np.linalg.norm(offsets - median, axis=1) < 0.7
+                    locations = points[keep, 0, 0][agree]
+                    if (
+                        agree.mean() > 0.8
+                        and np.count_nonzero(locations < 42) >= 4
+                        and np.count_nonzero(locations > 70) >= 4
+                        and median[0] * dx < -0.9
+                    ):
                         return "terrain"
     # A scrolling camera normally shifts terrain opposite to travel.
     # Exclude the upper HUD and demand agreement in two separate ground patches.
     estimates = []
     for x in (2, 60):
-        left = before.gray[32:59, x:x + 50].astype(np.float32)
-        right = after.gray[32:59, x:x + 50].astype(np.float32)
+        left = before.gray[32:59, x : x + 50].astype(np.float32)
+        right = after.gray[32:59, x : x + 50].astype(np.float32)
         if min(left.std(), right.std()) < 6:
             return None
         (shift, _), confidence = cv2.phaseCorrelate(left, right)
@@ -113,24 +119,64 @@ def response(before, after, move, player=None, scrolling=False):
     return "terrain" if all(shift * dx < -0.75 for shift in estimates) else "no match"
 
 
+def edge_consensus(before, after):
+    """Remove uninformative shading and compare four disjoint ground regions."""
+
+    def edges(m):
+        blurred = cv2.GaussianBlur(m, (7, 7), 1.5)
+        return cv2.subtract(m, blurred, dtype=cv2.CV_32F)
+
+    a, b = edges(before), edges(after)
+    offsets = []
+    for x in (38, 88, 184, 234):
+        ref = a[33:82, x : x + 49]
+        if ref.std() < 0.7:
+            continue
+        scores = cv2.matchTemplate(b[:, x - 36 : x + 85], ref, cv2.TM_CCOEFF_NORMED)
+        _, best, _, (u, v) = cv2.minMaxLoc(scores)
+        scores[max(0, v - 3) : v + 4, max(0, u - 3) : u + 4] = 0
+        if best >= 0.37 and best - scores.max() >= 0.09:
+            offsets.append((u - 36, v - 33))
+    # Three votes necessarily span both sides. Count each patch only once.
+    for dx, dy in offsets:
+        group = [(u, v) for u, v in offsets if abs(dx - u) <= 1 and abs(dy - v) <= 1]
+        if len(group) >= 3:
+            return tuple(np.median(group, axis=0))
+    return None
+
+
 def scroll(before, after, direction):
     """Consensus of textured ground patches. Allow vertical travel during a jump."""
-    if direction not in ("left","right"):
+    if direction not in ("left", "right"):
         return None
-    offsets=[]
-    for x in (48,88,200,240):
-        ref=before[42:88,x:x+30]
-        if ref.std()<10:
+    offsets = []
+    # Dim foreground tiles still produce distinctive high-correlation matches.
+    # Require agreement across the player, including the sign of camera motion.
+    for x in (42, 75, 98, 200, 236, 255):
+        ref = before[35:76, x : x + 26]
+        contrast = ref.std()
+        if contrast < 3 or np.ptp(ref) < 12:
             continue
-        match=cv2.matchTemplate(after[:,x-36:x+66],ref,cv2.TM_CCOEFF_NORMED)
-        _,confidence,_,(u,v)=cv2.minMaxLoc(match)
-        if confidence>.72:
-            offsets.append((x,u-36,v-42))
-    # Opposite sides must agree. Ignore scrolling UI, isolated actors and parallax.
-    for x,dx,dy in offsets:
-        if x<160 and any(u>=160 and abs(dx-a)<=2 and abs(dy-b)<=2 for u,a,b in offsets):
-            if abs(dx)<=1 and abs(dy)<=1:
-                return "stationary"
-            if dx*(1 if direction=="left" else -1)>=2:
-                return "terrain"
+        match = cv2.matchTemplate(after[:, x - 36 : x + 62], ref, cv2.TM_CCOEFF_NORMED)
+        _, confidence, _, (u, v) = cv2.minMaxLoc(match)
+        if confidence >= (0.88 if contrast < 10 else 0.75):
+            offsets.append((x, u - 36, v - 35))
+    votes = []
+    for x, dx, dy in offsets:
+        group = [u for u, a, b in offsets if abs(dx - a) <= 2 and abs(dy - b) <= 2]
+        if min(group) < 160 < max(group):
+            votes.append((len(group), dx, dy))
+    if votes:
+        n, dx, dy = max(votes, key=lambda row: row[0])
+        if any(k == n and abs(dx - u) > 3 for k, u, v in votes):
+            return None
+    else:
+        offset = edge_consensus(before, after)
+        if offset is None:
+            return None
+        dx, dy = offset
+    if abs(dx) <= 1 and abs(dy) <= 1:
+        return "stationary"
+    if dx * (1 if direction == "left" else -1) >= 2:
+        return "terrain"
     return None

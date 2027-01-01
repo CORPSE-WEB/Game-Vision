@@ -39,6 +39,7 @@ class RewardMemory:
             "event TEXT, reward INTEGER)"
         )
         self.db.commit()
+        self.next_commit=0
 
     def record(self, game, scene, action, event, reward=None):
         if reward is None:
@@ -49,7 +50,9 @@ class RewardMemory:
         )
         if self.db.execute("SELECT last_insert_rowid()").fetchone()[0] % 512==0:
             self.db.execute("DELETE FROM rewards WHERE rowid <= (SELECT rowid FROM rewards ORDER BY rowid DESC LIMIT 1 OFFSET 100000)")
-        self.db.commit()
+        if time.monotonic()>=self.next_commit:
+            self.db.commit()
+            self.next_commit=time.monotonic()+.5
         return reward
 
     def hint(self, game, scene):
@@ -151,6 +154,7 @@ class Run:
         self.beacons = 0
         self.demo_controller = False
         self.coach = None
+        self.journal_pending=False
         self.practice = training
         self.record = self.reflex = False
         self.phase = "Observe the objective and test a safe route."
@@ -171,6 +175,7 @@ class Run:
         self.observer = None
         self.manual_memory = None
         self.learn_manual = True
+        self.trial=None
         self.manual_ai = None
         self.manual_model = MODEL
         self.first_person = target.application.lower() in ("cs2","cs2.exe")
@@ -341,7 +346,11 @@ class Run:
                         if old_pointer and pointer:
                             sample.update(dx=pointer[0]-old_pointer[0],dy=pointer[1]-old_pointer[1],
                                           button_changes=pointer[4]^old_pointer[4])
-                        series.add(frame,current,now,pointer,sample)
+                        label=current
+                        if pointer and pointer[4]&1 and current.endswith("|none"):
+                            # Store attack intent, never absolute human click coordinates.
+                            label=current.split("|")[0]+"|aim_attack"
+                        series.add(frame,label,now,pointer,sample)
                         series.last_input=(held,pointer)
                     count = f"{memory.seen - initial + len(samples.samples)} examples"
                 else:
@@ -533,7 +542,13 @@ class Run:
         if self.temporal_enabled and not self.background and not self.first_person and not self.demo_controller:
             from .temporal import Policy
             try:
-                self.fast=Policy(memory.path.with_suffix(".series.gru.npz"))
+                from .checkpoints import Trial
+                path=memory.path.with_suffix(".series.gru.npz")
+                fast=Policy(path)
+                if fast.fixture:
+                    raise ValueError("Simulation checkpoint cannot drive live input")
+                self.trial=Trial(path,self.goal)
+                self.fast=fast
                 self.tell("GRU loaded · validated foreground chords")
             except (OSError,KeyError,ValueError) as exc:
                 self.tell(f"GRU unavailable · {exc}")
@@ -577,7 +592,7 @@ class Run:
             from .profiles import Detector
             profile=self.pipeline.profile
             if profile.kind != "generic":
-                detector=Detector(profile)
+                detector=Detector(profile,self.target.slug)
         next_sample=0.0
         review=None
         blocked=False
@@ -651,7 +666,7 @@ class Run:
                                     blocked=True
                                     continue
                             samples.observe(frame,action,now,self.timeline.latest().jpg)
-                            sequence.append((now,features(frame),action))
+                            sequence.append((now,features(frame,True),action))
                     except (ManualInput,TransientView,GameplayUncertain):
                         samples.lesson.finish(now)
             if since is not None:
@@ -969,15 +984,8 @@ class Run:
                     self.finish_reason=str(exc)
                     raise
                 finally:
-                    if self.coach:
-                        self.coach.save(self,self.finish_reason or "Interrupted")
-                        self.coach=None
-                    # Persist before unlocking, including F8, errors and window loss.
-                    if self.rewards:
-                        self.rewards.db.close()
-                    if self.live and self.outcomes and self.outcomes.changes:
-                        self.outcomes.save()
-                        self.tell(f"Saved {self.outcomes.changes} progress estimates.")
+                    if not self.journal_pending:
+                        self.persist()
         except Stop as exc:
             self.lost_window = isinstance(exc, WindowChanged)
             self.finish_reason = str(exc)
@@ -996,6 +1004,36 @@ class Run:
             self.tell(f"Finished · {self.timeline.count} frames · {self.confirmed} confirmed views · "
                       f"{self.sent} input attempts · {self.marker_moves} matching marker moves · "
                       f"{self.terrain_shifts} matching terrain shifts · estimated reward {self.reward_total}")
+
+
+    def persist(self):
+        """Finish local writes only after the journal releases its handles."""
+        if self.coach:
+            try:
+                self.coach.save(self,self.finish_reason or "Interrupted")
+            except (OSError, sqlite3.Error) as exc:
+                self.tell("Session log unavailable · "+type(exc).__name__)
+            finally:
+                self.coach.db.close()
+                self.coach=None
+        # Persist before unlocking, including F8, errors and window loss.
+        if self.rewards:
+            try:
+                self.rewards.db.commit()
+            except sqlite3.Error as exc:
+                self.tell("Rewards unavailable · "+type(exc).__name__)
+            finally:
+                self.rewards.db.close()
+        if self.trial:
+            try:
+                if self.trial.finish():
+                    self.tell("Sustained GRU regression · reverted to previous policy or local rules")
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                self.tell("Checkpoint retained · "+type(exc).__name__)
+        if self.live and self.outcomes and self.outcomes.changes:
+            changes=self.outcomes.changes
+            self.outcomes.save()
+            self.tell(f"Saved {changes} progress estimates.")
 
     def test_step(self):
         keys = self.allowed.moves.get("right")
@@ -1022,6 +1060,9 @@ class Run:
         self.tell(f"Sent {keys[0]} for one step. If nothing moved, check the game's right key and focus.")
 
     def _run(self):
+        if not self.demo_controller:
+            self.layout=self.layout.configured(self.target)
+            self.allowed=self.allowed.configured(self.target)
         with closing(GameWindow(self.target, self.allowed, self.live,
                                 foreground=not self.background)) as win:
             self.win = win

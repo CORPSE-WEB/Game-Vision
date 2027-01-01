@@ -1,6 +1,9 @@
 """Read-only Linux telemetry. Measurement never controls the game."""
 
 import time
+import os
+import math
+import stat
 import threading
 from pathlib import Path
 from functools import wraps
@@ -28,6 +31,28 @@ def measured(label):
         return run
 
     return decorate
+
+
+def game_rate():
+    """Optional local telemetry from a game or frame-time logger. Never infer FPS from capture."""
+    name = os.getenv("GV_GAME_FPS_FILE")
+    if not name:
+        return None
+    try:
+        path = Path(name)
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or not 0 <= time.time() - info.st_mtime < 4:
+            return None
+        with path.open("rb") as f:
+            f.seek(max(0, info.st_size - 2048))
+            # One FPS value or a MangoHud data row with FPS in its first column.
+            fps = float(f.read().strip().splitlines()[-1].split(b",")[0])
+        baseline = float(os.environ.get("GV_GAME_FPS_BASELINE", "0"))
+        if not 0 < fps <= 2000 or not math.isfinite(baseline):
+            return None
+        return fps, 100 * (1 - fps / baseline) if baseline > 0 else None
+    except (IndexError, OSError, ValueError):
+        return None
 
 
 class Monitor:
@@ -75,7 +100,16 @@ class Monitor:
             if running and frame and time.monotonic() - frame.start < 2
             else 0
         )
-        lines.extend(["", f"Capture   {fps:.1f} fps"])
+        lines.extend(["", f"Preview   {fps:.1f} fps"])
+        game = game_rate()
+        if game:
+            rate, impact = game
+            lines.append(
+                f"Game   {rate:.1f} fps"
+                + (f" · FPS loss {impact:.1f}%" if impact is not None else "")
+            )
+        else:
+            lines.append("Game FPS · no current renderer sample")
         with lock:
             lines.append("Active calls   " + (", ".join(active.values()) or "None"))
             lines.extend(f"Last {role}   {sec:.2f} s" for role, sec in last.items())
@@ -99,6 +133,67 @@ class Timing:
         self.predictions = deque(maxlen=300)
         self.inference = deque(maxlen=120)
         self.misses = self.expired = self.dropped = 0
+        self.captures = deque(maxlen=180)
+        self.views = deque(maxlen=180)
+        self.ages = deque(maxlen=300)
+        self.gru = deque(maxlen=180)
+        self.rewards = deque(maxlen=180)
+        self.good = self.bad = self.loops = self.reward = 0
+        self.unassigned = 0
+        self.confidence = None
+        self.tracks = (0, 0)
+        self.link_ms = None
+
+    @staticmethod
+    def rate(series):
+        stamps = list(series)
+        return (
+            (len(stamps) - 1) / max(0.001, stamps[-1] - stamps[0])
+            if len(stamps) > 1
+            else 0.0
+        )
+
+    def counters(self):
+        pred = list(self.predictions)
+        values = dict(
+            capture_fps=self.rate(self.captures),
+            perception_hz=self.rate(self.views),
+            decisions_hz=self.rate([t for t, _ in pred]),
+            discarded_frames=self.dropped,
+            expired_decisions=self.expired,
+            successes=self.good,
+            failures=self.bad,
+            unassigned_setbacks=self.unassigned,
+            reward=self.reward,
+            loops=self.loops,
+            confirmed_tracks=self.tracks[0],
+            tentative_tracks=self.tracks[1],
+        )
+        if self.confidence is not None:
+            values["controller_confidence"] = float(self.confidence)
+        if self.link_ms is not None:
+            values["policy_latency_ms"] = float(self.link_ms)
+        for name, data in (
+            ("frame_age", self.ages),
+            ("gru", self.gru),
+            ("inference", self.inference),
+        ):
+            rows = sorted(list(data))
+            if rows:
+                values[name + "_p95_ms"] = 1000 * rows[round(0.95 * (len(rows) - 1))]
+        return values
+
+    def setback(self, penalty):
+        self.unassigned += 1
+        self.reward += penalty
+        self.rewards.append(self.reward)
+
+    def outcome(self, reward, loops):
+        self.good += int(reward > 0)
+        self.bad += int(reward < 0)
+        self.loops = loops
+        self.reward += reward
+        self.rewards.append(self.reward)
 
     def add(self, source, start, infer, dispatch, live):
         now = time.monotonic()
@@ -108,21 +203,40 @@ class Timing:
         import numpy as np
 
         rows = list(self.rows)
+        counts = self.counters()
+        extra = []
+        if self.captures:
+            extra.extend(
+                [
+                    f"Capture {counts['capture_fps']:.1f} fps · perception {counts['perception_hz']:.1f} Hz",
+                    f"Decisions {counts['decisions_hz']:.1f}/s · dropped {self.dropped} · expired {self.expired}",
+                    f"Tracks {self.tracks[0]} confirmed · {self.tracks[1]} tentative",
+                    f"Outcomes +{self.good} / −{self.bad} · loops {self.loops}",
+                    f"Unassigned setbacks {self.unassigned}",
+                    "Reward " + (" → ".join(map(str, list(self.rewards)[-5:])) or "0"),
+                ]
+            )
+        if self.confidence is not None:
+            extra.append(
+                f"GRU confidence {self.confidence:.0%} · p95 {counts.get('gru_p95_ms',0):.2f} ms"
+            )
+        if self.link_ms is not None:
+            extra.append(f"Policy return {self.link_ms:.2f} ms")
+        if "inference_p95_ms" in counts:
+            extra.append(
+                f"Strategy last {self.inference[-1]:.2f} s · p95 {counts['inference_p95_ms']:.0f} ms"
+            )
         if not rows:
-            return []
+            return extra
         source = rows[-1][0]
         latest = [r for r in rows if r[0] == source]
         rate = (len(latest) - 1) / max(0.001, latest[-1][1] - latest[0][1])
         times = np.array([r[2:5] for r in latest]) * 1000
         stats = np.percentile(times, [50, 95, 99], axis=0).T
-        pred = list(self.predictions)
-        extra = []
-        if self.inference:
-            extra.append(f"Last strategy request {self.inference[-1]:.2f} s")
-        if len(pred) > 1:
-            extra = [
-                f"Policy {(len(pred)-1)/max(.001,pred[-1][0]-pred[0][0]):.1f} fresh/s · {self.misses} missed"
-            ]
+        if "frame_age_p95_ms" in counts:
+            extra.append(
+                f"Frame age at dispatch p95 {counts['frame_age_p95_ms']:.2f} ms"
+            )
         return (
             extra
             + [f"{source} · {rate:.1f} dispatches/s", "p50 / p95 / p99 ms"]

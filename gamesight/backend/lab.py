@@ -42,6 +42,8 @@ class Observer:
                     stamp, jpg = self.jobs.get(timeout=0.25)
                 except queue.Empty:
                     continue
+                if self.stopped.is_set() or time.monotonic() - stamp > self.interval:
+                    continue
                 p.stdin.write(base64.b64encode(jpg) + b"\n")
                 p.stdin.flush()
                 for line in p.stdout:
@@ -50,7 +52,10 @@ class Observer:
                         break
                     if line.startswith(b"GV "):
                         boxes = json.loads(line[3:])
-                        if time.monotonic() - stamp < 3 and not self.stopped.is_set():
+                        if (
+                            time.monotonic() - stamp < min(3, 2 * self.interval)
+                            and not self.stopped.is_set()
+                        ):
                             self.timeline.lab_overlay = (stamp, boxes)
                         break
                 else:
@@ -81,7 +86,7 @@ class Observer:
             return ""
         return " Recent local HUD detections, verify in current frame: " + ", ".join(
             f"{name} near {round(50*(x+u))}%,{round(50*(y+v))}%"
-            for name, x, y, u, v in boxes[:8]
+            for name, x, y, u, v, *_ in boxes[:8]
         )
 
     def close(self):

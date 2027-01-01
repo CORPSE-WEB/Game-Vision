@@ -3,6 +3,7 @@
 import queue
 import threading
 import time
+from dataclasses import replace
 from contextlib import closing, nullcontext
 
 import cv2
@@ -52,35 +53,41 @@ class Strategy:
         from .autoplay import warm
 
         try:
-            if self.model is None:
-                self.ai, self.model = warm()
-            if (
-                self.r.background
-                and v.example
-                and not self.r.first_person
-                and not self.r.target.browser
-                and self.previous is not None
-            ):
-                from .autoplay import verified_step
+            from .coordinator import strategy_slot
 
-                name = v.example[0].split("|")[0]
-                if name in ("left", "right", "up", "down"):
-                    return verified_step(
-                        self.ai, self.model, self.previous.jpg, v.frame.jpg, name
-                    )
-            return advise(
-                self.ai,
-                self.model,
-                v.frame.jpg,
-                self.r.allowed,
-                self.r.prompt_goal,
-                self.r.mouse,
-                self.r.previous,
-                notes,
-                self.r.first_person,
-            )
+            with strategy_slot():
+                return self.infer(v, notes, warm)
         finally:
             inference_slot.release()
+
+    def infer(self, v, notes, warm):
+        if self.model is None:
+            self.ai, self.model = warm()
+        if (
+            self.r.background
+            and v.example
+            and not self.r.first_person
+            and not self.r.target.browser
+            and self.previous is not None
+        ):
+            from .autoplay import verified_step
+
+            name = v.example[0].split("|")[0]
+            if name in ("left", "right", "up", "down"):
+                return verified_step(
+                    self.ai, self.model, self.previous.jpg, v.frame.jpg, name
+                )
+        return advise(
+            self.ai,
+            self.model,
+            v.frame.jpg,
+            self.r.allowed,
+            self.r.prompt_goal,
+            self.r.mouse,
+            self.r.previous,
+            notes,
+            self.r.first_person,
+        )
 
     def update(self, c, v):
         from .autoplay import task, pop
@@ -149,7 +156,20 @@ class Strategy:
             or not c.profile.strategy
             or (c.stalled and (c.recovery >= 2 or c.blocked_reviews >= 2))
             or r.searching is not None
-            or (v.active and c.route and not c.stalled and not r.practice)
+            or (
+                v.active
+                and (c.route or c.resource_goal and v.resource)
+                and not c.stalled
+                and not r.practice
+            )
+        ):
+            return
+        if (
+            v.active
+            and v.example
+            and v.example[2] == "GRU"
+            and not c.stalled
+            and not r.practice
         ):
             return
         if not inference_slot.acquire(False):
@@ -182,8 +202,11 @@ class Pipeline:
     def __init__(self, r, ai, memory, model):
         self.r = r
         self.memory = memory
+        self.link = getattr(r, "policy_link", None)
+        if self.link and (r.first_person or r.target.browser or r.background):
+            raise Stop("Dedicated policy requires an approved foreground profile")
         self.profile = Profile.load(r.target)
-        self.detector = Detector(self.profile)
+        self.detector = Detector(self.profile, r.target.slug)
         self.replay = Replay(memory, r.target.slug, r.goal, self.profile)
         self.controller = Controller(r, self.profile, self.replay)
         self.strategy = Strategy(r, ai, model)
@@ -191,6 +214,7 @@ class Pipeline:
             queue.Queue(1) for _ in range(4)
         )
         self.events = queue.Queue(128)
+        self.draining = threading.Event()
         self.errors = queue.SimpleQueue()
         self.done = threading.Event()
         self.workers = []
@@ -243,6 +267,7 @@ class Pipeline:
                         frame = src.frame()
                     if time.monotonic() - start > MAX_FRAME:
                         raise TransientView("Capture deadline missed")
+                    r.timing.captures.append(start)
                     self.publish(self.raw, (start, frame, self.invalid))
                 except TransientView as exc:
                     self.invalid += 1
@@ -255,6 +280,8 @@ class Pipeline:
     def vision(self):
         r = self.r
         check_at = 0
+        prediction = None
+        remote = None
         example = None
         generation = 0
         if r.fast is not None:
@@ -269,9 +296,14 @@ class Pipeline:
                 generation = gen
                 if r.fast is not None:
                     r.fast.reset()
-                example = None
+                prediction = remote = example = None
                 check_at = 0
-            if image is None or time.monotonic() - start > MAX_FRAME:
+            if (
+                image is None
+                or time.monotonic() - start > MAX_FRAME
+                or self.done.is_set()
+            ):
+                r.timing.expired += 1
                 continue
             h, w = image.shape[:2]
             if w > 640:
@@ -291,25 +323,33 @@ class Pipeline:
                 if self.profile.kind == "generic" and len(r.allowed.moves) == 9
                 else {}
             )
-            if (
-                self.detector.previous is not None
-                and cv2.absdiff(self.detector.previous.gray, cap.gray).mean() > 40
+            if self.detector.previous is not None and (
+                start - self.detector.previous.start > 0.15
+                or cv2.absdiff(self.detector.previous.gray, cap.gray).mean() > 40
             ):
                 check_at = 0
+                remote = prediction = None
                 if r.fast is not None:
                     r.fast.reset()
-            if start >= check_at:
+            if start >= check_at and r.fast is None and self.link is None:
                 check_at = start + 0.08
                 match = self.memory.predict(image)
                 example = (*match, "Learned") if match else None
-            candidate = example
-            if r.fast is not None:
+            candidate = example if r.fast is None and self.link is None else None
+            conf = 0.0
+            if r.fast is not None and self.link is None:
                 try:
+                    pred_start = time.monotonic()
                     result = r.fast.predict(image, start)
+                    r.timing.gru.append(time.monotonic() - pred_start)
+                    r.timing.confidence = r.fast.confidence
                     if result:
                         name, conf = result
-                        if conf >= 0.8:
+                        if conf >= 0.85 and prediction == name:
                             candidate = (name, r.fast.timing.get(name, "tap"), "GRU")
+                        prediction = name if conf >= 0.85 else None
+                    else:
+                        prediction = None
                 except Exception as exc:
                     r.fast = None
                     r.tell("Temporal model disabled · " + type(exc).__name__)
@@ -320,7 +360,28 @@ class Pipeline:
                 boxes if 0 <= start - stamp < 0.1 else (),
                 markers,
                 candidate,
+                stamp=stamp,
+                confidence=conf,
             )
+            if self.link is not None:
+                proposed = self.link.exchange(v, self.controller.actions)
+                if self.link.latency is not None:
+                    r.timing.link_ms = self.link.latency * 1000
+                if proposed and proposed.action == remote:
+                    v = replace(
+                        v,
+                        example=(proposed.action, "tap", "Policy"),
+                        confidence=proposed.confidence,
+                        proposal_deadline=self.link.deadline,
+                    )
+                remote = proposed.action if proposed else None
+            if v.unsafe:
+                prediction = remote = example = None
+                if r.fast is not None:
+                    r.fast.reset()
+            r.timing.views.append(time.monotonic())
+            verified = sum(t.confirmed for t in v.tracks)
+            r.timing.tracks = verified, len(v.tracks) - verified
             self.latest = v
             self.publish(self.views, (v, gen))
 
@@ -332,12 +393,35 @@ class Pipeline:
 
     def journal(self):
         # Exclusive ownership from worker startup until join, then hand back for close.
-        while True:
-            item = self.events.get()
-            if item is None:
-                return
-            fn, args = item
+        while not self.draining.is_set() or not self.events.empty():
+            try:
+                fn, args = self.events.get(timeout=0.05)
+            except queue.Empty:
+                continue
             fn(*args)
+
+    def drain(self, writer, timeout=3):
+        # No sentinel can get stuck behind a full queue. Stop issuing input first.
+        self.draining.set()
+        writer.join(timeout=timeout)
+        if writer.is_alive():
+            # Never close SQLite handles in the owner while a worker is inside
+            # a transaction. Retire these handles only when it has finished.
+            r = self.r
+            r.journal_pending = True
+
+            def retire():
+                writer.join()
+                for record in (r.coach, r.rewards):
+                    if record:
+                        record.db.close()
+
+            threading.Thread(
+                target=retire, daemon=True, name="game journal cleanup"
+            ).start()
+            raise Stop(
+                "Journal timeout after input release. Recent data may be incomplete."
+            )
 
     def feedback(self, a, event, evidence, v):
         r = self.r
@@ -345,17 +429,27 @@ class Pipeline:
         result = "progress" if reward > 0 else "blocked"
         label = a.intent.label
         if r.coach:
+            if not r.coach.transition(a, v, event, reward, evidence):
+                return
             r.coach.result(a.step, result, event, reward)
             r.coach.observed(a.step, v.frame.index, evidence)
             r.coach.feedback(a.view.scene, label, result, event, v.scene)
         r.rewards.record(r.target.slug, a.view.scene, label, event, reward)
         r.reward_total += reward
+        if r.trial:
+            r.trial.result(a, reward)
         r.outcomes.moves.add(label)
         r.outcomes.record(a.view.scene, label, result)
         r.terrain_shifts += int(evidence == "terrain")
         r.marker_moves += int(evidence in ("marker", "distance"))
         if r.coach:
-            r.coach.snapshot(r, v.frame, event)
+            r.coach.snapshot(r, v.frame, event, a.step)
+
+    def event(self, view, event, reward):
+        r = self.r
+        if r.coach and not r.coach.session_event(view, event, reward):
+            return
+        r.reward_total += reward
 
     def policy(self):
         c = self.controller
@@ -366,6 +460,8 @@ class Pipeline:
             except queue.Empty:
                 continue
             now = time.monotonic()
+            if self.done.is_set():
+                return
             if now - v.frame.start > MAX_FRAME or gen != self.invalid:
                 r.timing.expired += 1
                 continue
@@ -375,9 +471,27 @@ class Pipeline:
                 pass
             credit = c.evaluate(v)
             if credit:
+                r.timing.outcome(self.profile.rewards[credit[1]], c.loops)
                 self.record(self.feedback, *credit, v)
+            unassigned = c.environmental_loss(v, credit)
+            if unassigned:
+                penalty = self.profile.rewards[unassigned]
+                r.timing.setback(penalty)
+                self.record(self.event, v, unassigned, penalty)
             self.strategy.update(c, v)
             intent = c.plan(v)
+            # Revalidating on a new local view cannot refresh an older model
+            # observation. Carry its original deadline through the input check.
+            if intent:
+                deadlines = [v.frame.start + MAX_FRAME]
+                if intent.source == "Policy":
+                    deadlines.append(v.proposal_deadline)
+                deadlines.extend(
+                    t.stamp + MAX_FRAME
+                    for t in v.tracks
+                    if t.confirmed and t.source == "detector"
+                )
+                intent = replace(intent, deadline=min(deadlines))
             cost = time.monotonic() - now
             r.timing.predictions.append((now, cost))
             self.publish(self.commands, (v, gen, intent, cost))
@@ -405,6 +519,7 @@ class Pipeline:
             or latest.frame.index != v.frame.index
             or v.frame.index <= self.last_frame
             or now - start > MAX_FRAME
+            or (intent is not None and now > intent.deadline)
         ):
             r.timing.expired += 1
             self.release()
@@ -415,7 +530,21 @@ class Pipeline:
             return
         if self.current and now < r.held_until:
             old = self.current.intent
-            if intent is not None and (
+            continuing = (
+                intent is not None
+                and not intent.maintain
+                and intent.label == old.label
+                and intent.move.button == "none"
+                and not intent.extra
+                and 0 < r.held_until - now < 0.045
+                and not r.background
+            )
+            if continuing:
+                # Renew a validated movement lease without a release/repress gap.
+                if r.coach:
+                    self.record(r.coach.ended, self.current.step, now)
+                self.current = None
+            elif intent is not None and (
                 intent.label == old.label or intent.priority < old.priority
             ):
                 return
@@ -432,7 +561,13 @@ class Pipeline:
                 and not r.stop.is_set()
                 and gen == self.invalid
                 and time.monotonic() - start <= MAX_FRAME
+                and time.monotonic() <= intent.deadline
                 and self.latest is v
+                and (
+                    self.link is None
+                    or not self.link.disconnected
+                    and time.monotonic() <= self.link.until
+                )
             )
 
         if (
@@ -440,8 +575,10 @@ class Pipeline:
             or r.act(intent.move, intent.source, intent.extra, valid=valid) is False
         ):
             r.timing.expired += 1
+            self.release()
             return
         sent = time.monotonic()
+        r.timing.ages.append(now - start)
         r.timing.add(intent.source, start, cost, now, True)
         a = Applied(r.sent, intent, v, sent)
         self.current = a
@@ -464,7 +601,7 @@ class Pipeline:
                 intent.move.button,
                 sent - start,
             )
-            self.record(r.coach.snapshot, r, v.frame, "unclear")
+            self.record(r.coach.snapshot, r, v.frame, "unclear", a.step)
         self.sent.put_nowait(a)
 
     def play(self):
@@ -479,6 +616,8 @@ class Pipeline:
                 if not self.errors.empty():
                     raise self.errors.get()
                 r.guard()
+                if self.link is not None:
+                    self.link.check()
                 if r.win.request_help:
                     r.win.request_help = False
                     r.lookup("general", True)
@@ -505,7 +644,11 @@ class Pipeline:
             finally:
                 for t in self.workers[1:]:
                     t.join(timeout=0.25)
-                if writer.is_alive():
-                    self.events.put(None, timeout=1)
-                    writer.join()
-                self.replay.save()
+                try:
+                    self.drain(writer)
+                    if r.rewards:
+                        r.rewards.db.commit()
+                    self.replay.save()
+                finally:
+                    if self.link is not None:
+                        self.link.backend.close()

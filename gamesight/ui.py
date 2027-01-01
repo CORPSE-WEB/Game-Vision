@@ -238,7 +238,7 @@ class Dashboard:
         top = self.performance_window = tk.Toplevel(self.root,bg=PANEL,padx=22,pady=18)
         top.title("Game Vision · Performance")
         label(top,"Performance",18,MINT,True).pack(anchor="w")
-        output=label(top,"",12,TEXT,width=42)
+        output=label(top,"",11,TEXT,width=60)
         output.pack(fill="both",expand=True)
         def refresh():
             output.configure(text=self.metrics.sample(self.timeline,self.state.get(),bool(self.worker)))
@@ -1014,7 +1014,7 @@ class Dashboard:
             if live and boxes and time.monotonic()-stamp<2.5:
                 from PIL import ImageDraw
                 pen=ImageDraw.Draw(im)
-                for name,x,y,u,v in boxes:
+                for name,x,y,u,v,*score in boxes:
                     pen.rectangle((x*im.width,y*im.height,u*im.width,v*im.height),outline=MINT,width=2)
                     pen.text((x*im.width,max(0,y*im.height-13)),name,fill=MINT)
             photo=getattr(self.view,"image",None)

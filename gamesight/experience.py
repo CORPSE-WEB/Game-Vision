@@ -56,8 +56,8 @@ def analyze(path):
     strategy = ask(
         "strategy",
         "Analyze these recorded gameplay scores. "
-        "They are model-assessed outcomes, not verified "
-        "game mechanics. Do not invent observations. "
+        "These are local gameplay estimates including older sessions. "
+        "Do not infer an achievement or invent observations. "
         "Use only local evidence. Do not suggest online "
         "research. Recommend measurable experiments "
         "and avoid repeatedly blocked actions.\n"

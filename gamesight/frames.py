@@ -135,6 +135,8 @@ class Stream:
             item = self.timeline.latest()
             if item and item.start >= since:
                 return item
+            if self.done.is_set() or self.stop.is_set():
+                raise RuntimeError("Capture stopped while awaiting a frame")
             self.done.wait(0.005)
 
     def __enter__(self):

@@ -1,7 +1,9 @@
-"""Local, declarative visual profiles. Rules never define keys or executable code."""
+"""Local, declarative visual profiles. Only validated inputs, never executable code."""
 
 from dataclasses import dataclass, field
 import json
+import math
+from .entities import Tracks
 import re
 
 import cv2
@@ -19,6 +21,10 @@ class Profile:
     rewards: dict = field(default_factory=lambda: dict(REWARDS))
     transfer: str = ""
     strategy: bool = True
+    bindings: tuple = ()
+    combos: tuple = ()
+    navigation: str = "horizontal"
+    templates: tuple = ()
 
     @classmethod
     def load(cls, target):
@@ -28,7 +34,12 @@ class Profile:
             "terraria",
         )
         path = target.settings.with_suffix(".realtime.json")
-        config = json.loads(path.read_text()) if path.is_file() else {}
+        try:
+            if path.is_file() and path.stat().st_size > 32768:
+                raise ValueError
+            config = json.loads(path.read_text()) if path.is_file() else {}
+        except (ValueError, OSError) as exc:
+            raise Stop("Cannot read realtime profile") from exc
         if not isinstance(config, dict) or set(config) - {
             "kind",
             "route",
@@ -36,6 +47,10 @@ class Profile:
             "rewards",
             "transfer",
             "strategy",
+            "bindings",
+            "combos",
+            "navigation",
+            "templates",
         }:
             raise Stop("Invalid realtime profile fields")
         kind = config.get("kind", "terraria" if terraria else "generic")
@@ -59,7 +74,22 @@ class Profile:
         for tag, bgr in colors.items():
             if (
                 tag
-                not in ("player", "enemy", "resource", "obstacle", "interact", "death")
+                not in (
+                    "player",
+                    "enemy",
+                    "resource",
+                    "obstacle",
+                    "interact",
+                    "death",
+                    "projectile",
+                    "hud",
+                    "menu",
+                    "objective",
+                    "explore",
+                    "collect",
+                    "kill",
+                    "health",
+                )
                 or not isinstance(bgr, list)
                 or len(bgr) != 3
                 or not all(type(v) is int and 0 <= v <= 255 for v in bgr)
@@ -68,8 +98,6 @@ class Profile:
         if kind == "platform" and ("player" not in colors or len(colors) < 2):
             raise Stop("Calibrate player and world markers for platform profiles")
         rewards = dict(REWARDS)
-        if kind == "terraria":
-            rewards.update(progress=2, damage=-30, blocked=-5)
         overrides = config.get("rewards", {})
         if not isinstance(overrides, dict):
             raise Stop("Invalid reward weights")
@@ -81,7 +109,60 @@ class Profile:
             ):
                 raise Stop("Reward signs must match supported events")
             rewards[event] = value
-        return cls(kind, route, colors, rewards, group, strategy)
+        templates = config.get("templates", [])
+        if (
+            not isinstance(templates, list)
+            or len(templates) > 6
+            or (templates and kind == "generic")
+            or any(
+                not isinstance(pair, list)
+                or len(pair) != 2
+                or any(type(i) is not int or i <= 0 for i in pair)
+                for pair in templates
+            )
+        ):
+            raise Stop("Choose up to six reviewed template session and clip pairs")
+        bindings = config.get("bindings", {})
+        combos = config.get("combos", [])
+        navigation = config.get("navigation", "horizontal")
+        if (
+            navigation not in ("horizontal", "four_way")
+            or not isinstance(bindings, dict)
+            or len(bindings) > 8
+            or any(
+                not re.fullmatch(
+                    r"sprint|crouch|tool[1-9]|attack|interact|jump|dash", k
+                )
+                or not isinstance(v, str)
+                for k, v in bindings.items()
+            )
+            or not isinstance(combos, list)
+            or len(combos) > 8
+            or any(
+                not isinstance(row, list)
+                or not 2 <= len(row) <= 3
+                or not all(isinstance(k, str) for k in row)
+                or len(set(row)) != len(row)
+                for row in combos
+            )
+            or (
+                (target.browser or target.application.lower() in ("cs2", "cs2.exe"))
+                and (bindings or combos)
+            )
+        ):
+            raise Stop("Invalid or unsupported profile controls")
+        return cls(
+            kind,
+            route,
+            colors,
+            rewards,
+            group,
+            strategy,
+            tuple(sorted(bindings.items())),
+            tuple(map(tuple, combos)),
+            navigation,
+            tuple(map(tuple, templates)),
+        )
 
 
 @dataclass(frozen=True)
@@ -103,6 +184,12 @@ class View:
     example: tuple | None = None
     ground: object = None
     drop: str = ""
+    tracks: tuple = ()
+    incoming: bool = False
+    signals: frozenset = frozenset()
+    confidence: float = 0.0
+    lost_health: bool = False
+    proposal_deadline: float = 0.0
 
 
 def blobs(mask, min_area, max_area):
@@ -112,16 +199,21 @@ def blobs(mask, min_area, max_area):
             yield stats[i], centers[i]
 
 
-def locate(bgr, color):
+def locate(bgr, color, *, fragmented=False):
     h, w = bgr.shape[:2]
     low, high = [tuple(max(0, min(255, v + d)) for v in color) for d in (-12, 12)]
-    hits = [
-        tuple(round(float(p) * 100 / s, 1) for p, s in zip(point, (w, h)))
-        for _, point in blobs(
-            cv2.inRange(bgr, low, high), max(6, h * w // 16000), h * w * 0.08
-        )
-    ]
-    return hits[0] if len(hits) == 1 else None
+    mask = cv2.inRange(bgr, low, high)
+    # Thin outlines and text can bisect a single marker. Keep distinct objects separate.
+    if cv2.countNonZero(mask) < 6:
+        return None
+    # A player label can occlude a stripe of the target on approach. Only
+    # resource tracking may bridge this gap, never clicks or safety cues.
+    k = 9 if fragmented and w >= 480 else 5
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+    hits = list(blobs(mask, max(6, h * w // 16000), h * w * 0.08))
+    if len(hits) != 1:
+        return None
+    return tuple(round(float(p) * 100 / s, 1) for p, s in zip(hits[0][1], (w, h)))
 
 
 def row_size(points):
@@ -252,8 +344,18 @@ def slime(bgr):
 
 
 class Detector:
-    def __init__(self, profile):
+    def __init__(self, profile, game=None):
+        self.templates = None
+        if profile.templates:
+            from .labels import Templates
+
+            try:
+                self.templates = Templates(game, profile.templates)
+            except (ValueError, OSError) as exc:
+                raise Stop("Cannot load local sprite templates") from exc
         self.profile = profile
+        self.tracker = Tracks()
+        self.last_health = None
         self.previous = None
         self.stable = 0
         self.epoch = 0
@@ -267,8 +369,21 @@ class Detector:
         self.stable = self.motion = 0
         self.wall = ""
         self.epoch += 1
+        self.tracker.active.clear()
+        self.last_health = None
 
-    def inspect(self, bgr, cap, scene, overlay=(), markers=None, example=None):
+    def inspect(
+        self,
+        bgr,
+        cap,
+        scene,
+        overlay=(),
+        markers=None,
+        example=None,
+        *,
+        stamp=None,
+        confidence=0.0,
+    ):
         rules = self.profile
         gray = cap.gray
         if self.previous is not None and (
@@ -276,10 +391,20 @@ class Detector:
             or cv2.absdiff(self.previous.gray, gray).mean() > 40
         ):
             self.reset()
-        points = {key: locate(bgr, color) for key, color in rules.colors.items()}
-        unsafe = False
+        points = {
+            key: locate(bgr, color, fragmented=key == "resource")
+            for key, color in rules.colors.items()
+        }
+        observations = [
+            (tag, p, 1.0, cap.start, "color") for tag, p in points.items() if p
+        ]
+        unsafe = bool(points.get("menu"))
         death = points.get("death") is not None
-        for tag, x, y, u, v in overlay:
+        for row in overlay:
+            if len(row) not in (5, 6):
+                continue
+            tag, x, y, u, v, *prob = row
+            score = prob[0] if prob else 0.75
             tag = tag.lower()
             if tag in ("game over", "respawn", "death"):
                 death = True
@@ -299,11 +424,48 @@ class Detector:
             ):
                 unsafe = True
             if (
-                tag in ("enemy", "resource", "player", "obstacle", "interact")
+                tag
+                in (
+                    "enemy",
+                    "resource",
+                    "player",
+                    "obstacle",
+                    "interact",
+                    "projectile",
+                    "health",
+                )
                 and 0 <= x < u <= 1
                 and 0 <= y < v <= 1
             ):
-                points[tag] = (50 * (x + u), 50 * (y + v))
+                observations.append(
+                    (
+                        tag,
+                        (50 * (x + u), 50 * (y + v)),
+                        score,
+                        cap.start if stamp is None else stamp,
+                        "detector",
+                    )
+                )
+        if rules.kind == "terraria" and not points.get("enemy"):
+            candidate = slime(bgr)
+            if candidate:
+                observations.append(("enemy", candidate, 0.90, cap.start, "sprite"))
+        if self.templates:
+            for tag, x, y, u, v, score in self.templates(bgr):
+                observations.append(
+                    (tag, (50 * (x + u), 50 * (y + v)), score, cap.start, "template")
+                )
+        tracks = self.tracker.update(cap.start, observations)
+        center = points.get("player") or (50, 50)
+        has_world_marker = any(
+            points.get(k)
+            for k in ("obstacle", "resource", "enemy", "interact", "projectile")
+        )
+        for tag in ("enemy", "interact", "obstacle", "health", "resource"):
+            points.pop(tag, None)
+        for t in sorted(tracks, key=lambda tr: -math.dist(tr.point, center)):
+            if t.confirmed:
+                points[t.tag] = t.point
         player = points.get("player")
         life = None
         world = False
@@ -317,14 +479,22 @@ class Detector:
                 center = cv2.cvtColor(
                     bgr[int(0.42 * h) : h // 2, w // 3 : 2 * w // 3], cv2.COLOR_BGR2HSV
                 )
-                pink = cv2.inRange(center, (158, 25, 205), (179, 110, 255))
-                death |= (
-                    cv2.countNonZero(pink) > center.shape[0] * center.shape[1] * 0.022
+                # The death text spans the centre of the screen. Its hue
+                # straddles the HSV wrap, especially with compressed frames.
+                pink = cv2.bitwise_or(
+                    cv2.inRange(center, (156, 25, 165), (179, 188, 255)),
+                    cv2.inRange(center, (0, 25, 165), (9, 188, 255)),
                 )
-            if not points.get("enemy"):
-                points["enemy"] = slime(bgr)
+                death |= bool(
+                    cv2.countNonZero(pink) > pink.size * 0.022
+                    and (pink > 0).any(axis=0).mean() > 0.32
+                )
             world = bool(
-                life and bar and gray[25:39, 52:60].std() > 5 and gray[22:55].std() > 6
+                life
+                and bar
+                and gray[25:39, 52:60].std() > 2
+                and gray[22:55].std() > 3
+                and np.ptp(gray[22:55]) >= 14
             )
             if self.candidate == life:
                 self.life = life
@@ -342,10 +512,24 @@ class Detector:
         elif rules.kind == "platform":
             world = bool(
                 player
-                and any(
-                    points.get(k) for k in ("obstacle", "resource", "enemy", "interact")
+                and (
+                    points.get("hud")
+                    if "hud" in rules.colors
+                    else has_world_marker
+                    or any(
+                        points.get(k)
+                        for k in (
+                            "obstacle",
+                            "resource",
+                            "enemy",
+                            "interact",
+                            "projectile",
+                        )
+                    )
                 )
             )
+            if points.get("health"):
+                life = round(points["health"][0])
         unsafe |= death or (rules.kind != "generic" and not world)
         if unsafe:
             self.reset()
@@ -363,6 +547,19 @@ class Detector:
         self.wall = wall
         self.motion = self.motion + 1 if motion else 0
         self.previous = cap
+        lost = bool(
+            life and self.last_health and life < self.last_health and not unsafe
+        )
+        if not unsafe and life:
+            self.last_health = life
+        signals = frozenset(
+            t.tag
+            for t in tracks
+            if t.confirmed
+            and t.source == "color"
+            and t.tag in ("objective", "explore", "collect", "kill")
+        )
+        incoming = any(t.tag == "projectile" and t.incoming(player) for t in tracks)
         return View(
             cap,
             scene,
@@ -389,4 +586,9 @@ class Detector:
                 else None
             ),
             drop,
+            tracks,
+            incoming,
+            signals,
+            confidence,
+            lost,
         )
